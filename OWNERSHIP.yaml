@@ -1,0 +1,7 @@
+bounded_context: "open_finance"
+service_id: "svc-of-consent-authorization"
+application_id: "app.of.consent-authorization"
+data_owner_pattern: "db_of_consent_authorization_prod"
+event_namespace: "evt.of.consent"
+owning_squad: "Consent and Authorization Squad"
+wave: "2"
