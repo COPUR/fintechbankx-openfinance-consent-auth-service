@@ -1,0 +1,8 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow deterministic token fixtures under test sources"
+paths = [
+  '''^src/test/java/.*$'''
+]
