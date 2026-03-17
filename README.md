@@ -59,3 +59,9 @@ Internal OpenAPI contract:
 Reference policy:
 
 - `/docs/architecture/DATA_AT_REST_POLICY.md`
+
+
+## Publication Guardrails
+
+- Follow [Publication Guardrails](docs/publication/PUBLICATION_GUARDRAILS.md).
+- Do not commit local paths, personal identifiers, or secrets.
