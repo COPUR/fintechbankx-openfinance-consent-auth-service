@@ -61,6 +61,22 @@ Bu repository, FinTechBankX DDD/EDA dönüşümünde **svc-of-consent-authorizat
 - Katkı süreci için `CONTRIBUTING.md` ve squad runbook'ları izlenmelidir.
 - PR'larda mimari kararlar ADR veya backlog referansı ile ilişkilendirilmelidir.
 
+## Run, test and deploy
+
+| What | Command / path |
+|---|---|
+| Tests and quality gates | `./gradlew check` (PostgreSQL tests run when `TEST_DB_URL`, `TEST_DB_USERNAME`, `TEST_DB_PASSWORD` are set, otherwise they skip) |
+| Run locally | `DB_URL=jdbc:postgresql://localhost:5432/<db> SPRING_DATASOURCE_PASSWORD=... OIDC_ISSUER_URI=... OIDC_JWK_SET_URI=... ./gradlew bootRun` |
+| Database migrations | `src/main/resources/db/migration` (schema `sc_of_consent_authorization`) |
+| Contracts | `api/openapi/consent-authorization-service.yaml` (TPP, DPoP), `api/openapi/consent-authorization-service-internal.yaml` (`/api/v1`, Bearer), `api/asyncapi/svc-of-consent-authorization.yaml` |
+| Container image | `docker build -t consent-authorization-service .` |
+| Kubernetes | `deploy/helm/consent-authorization-service` (namespace `open-finance`) |
+| AWS infrastructure | `deploy/terraform` |
+| Data split from the monolith | [RUNBOOK-EXTRACT-of-consent_authorization](docs/migration/RUNBOOK-EXTRACT-of-consent_authorization.md) |
+| Deployment and Well-Architected mapping | [DEPLOYMENT_AND_WELL_ARCHITECTED](docs/architecture/DEPLOYMENT_AND_WELL_ARCHITECTED.md) |
+
+Layout: `domain` (consent, PKCE grant, events, ports) <- `application` (use cases) <- `infrastructure` (REST, security, JPA, outbox); the internal JWT lifecycle lives in `jwtlifecycle` with the same layering. ArchUnit rules in `HexagonalArchitectureTest` run under `check`.
+
 <!-- cell-architecture-start -->
 ## Cell-Based Architecture
 

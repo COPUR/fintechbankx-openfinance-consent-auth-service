@@ -9,12 +9,14 @@
 
 - dir: `services/openfinance-consent-authorization-service` -> `.`
 - file: `api/openapi/consent-authorization-service.yaml` -> `api/openapi/consent-authorization-service.yaml`
-- dir: `infra/terraform/services/consent-and-authorization-service` -> `infra/terraform/consent-and-authorization-service`
+- dir: `infra/terraform/services/consent-and-authorization-service` -> `infra/terraform/consent-and-authorization-service` (replaced by `deploy/terraform`)
 - file: `docs/architecture/open-finance/capabilities/hld/consent-management-system-hld.md` -> `docs/hld/consent-management-system-hld.md`
 - file: `docs/architecture/open-finance/capabilities/test-suites/caap-authentication-redirection-test-suite.md` -> `docs/test-suites/caap-authentication-redirection-test-suite.md`
 - file: `docs/architecture/open-finance/capabilities/test-suites/trust-framework-onboarding-test-suite.md` -> `docs/test-suites/trust-framework-onboarding-test-suite.md`
 
 ## Notes
+
+- 2026-10-08: seed turned into a deployable service. It owns `sc_of_consent_authorization` with its own Flyway migrations and publishes `evt.of.consent.*.v1` through a transactional outbox; the monolith's `consent_authorization` rows move with `db/backfill/run-backfill.sh` (see `docs/migration/RUNBOOK-EXTRACT-of-consent_authorization.md`). `infrastructure/` and `infra/terraform/` were replaced by `Dockerfile`, `deploy/helm` and `deploy/terraform`.
 
 - This is an extraction seed for bounded-context split migration.
 - Follow-up refactoring may be needed to remove residual cross-context coupling.
