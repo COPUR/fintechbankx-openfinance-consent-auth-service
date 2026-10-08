@@ -166,6 +166,12 @@ openfinance:
       # exponentially (initial..max). No time limit ever parks a row automatically.
       initial-backoff: PT1S
       max-backoff: PT5M
+    # Operator parks are counted (outbox.parked.events{exception="OperatorPark"}) by a
+    # schedule of their own under the relay lock, so also while the relay is off.
+    park-count:
+      enabled: true
+      interval: PT1M
+      initial-delay: PT30S
   security:
     oidc:
       # Keycloak realm fintechbankx. Tokens must name this service in aud.

@@ -2,6 +2,7 @@ package com.enterprise.openfinance.consentauthorization.infrastructure.config;
 
 import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.ConsentEventEnvelopeFactory;
 import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.OutboxEventJpaEntity;
+import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.OperatorParkCounter;
 import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.OutboxRelay;
 import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.SpringDataOutboxRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -77,6 +78,51 @@ public class OutboxConfiguration {
                 .baseUnit("seconds")
                 .tag("service", SERVICE_ID)
                 .register(registry);
+    }
+
+    /**
+     * Operator parks (scripts/ops/outbox-park.sh) are counted on outbox.parked.events
+     * with exception="OperatorPark" by a schedule of their own, under the relay's advisory
+     * lock, so they are counted also while the relay is off (OUTBOX_RELAY_ENABLED=false,
+     * before cutover step 5). The relay counts them as well at the start of each run;
+     * the lock makes sure each row is counted once. On unless
+     * openfinance.outbox.park-count.enabled=false.
+     */
+    @Configuration
+    @EnableScheduling
+    @ConditionalOnProperty(name = "openfinance.outbox.park-count.enabled", havingValue = "true", matchIfMissing = true)
+    static class ParkCountConfiguration {
+
+        @Bean
+        OperatorParkCounter operatorParkCounter(SpringDataOutboxRepository outbox,
+                                                PlatformTransactionManager transactionManager,
+                                                MeterRegistry registry) {
+            return new OperatorParkCounter(outbox, new TransactionTemplate(transactionManager), registry);
+        }
+
+        @Bean
+        ParkCountSchedule parkCountSchedule(OperatorParkCounter counter) {
+            return new ParkCountSchedule(counter);
+        }
+    }
+
+    static class ParkCountSchedule {
+        private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ParkCountSchedule.class);
+        private final OperatorParkCounter counter;
+
+        ParkCountSchedule(OperatorParkCounter counter) {
+            this.counter = counter;
+        }
+
+        @Scheduled(fixedDelayString = "${openfinance.outbox.park-count.interval:PT1M}",
+                initialDelayString = "${openfinance.outbox.park-count.initial-delay:PT30S}")
+        void count() {
+            try {
+                counter.countUnderRelayLock();
+            } catch (RuntimeException e) {
+                log.warn("Counting operator parks failed; retried on the next run: {}", e.getClass().getSimpleName());
+            }
+        }
     }
 
     /**

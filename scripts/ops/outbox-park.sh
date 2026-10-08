@@ -8,8 +8,9 @@
 #   scripts/ops/outbox-park.sh <consent-service-conninfo> replay <event-id> <reason> [<ticket>]
 #
 # park   PENDING -> PARKED; later events of the same consent wait behind it. park_counted
-#        stays false: the relay counts the park once on its next run
-#        (outbox_parked_events_total{exception="OperatorPark"}, platform alert OutboxEventsParked).
+#        stays false: it is counted once under the relay lock, within about a minute even
+#        while the relay is off (OperatorParkCounter; outbox_parked_events_total
+#        {exception="OperatorPark"}, platform alert OutboxEventsParked).
 # replay PARKED  -> PENDING; the relay sends it (and the consent's later events) again.
 #        park_counted is reset to false so a later park is counted again.
 # The recorded reason is "<park|replay> by <database user> at <time>: <reason> [<ticket>]";

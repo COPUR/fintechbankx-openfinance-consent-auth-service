@@ -45,19 +45,20 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * and the counter {@code outbox.parked.events} (outbox_parked_events_total, one increment
  * per parked row; the platform alert OutboxEventsParked fires on any increase). Only an
  * operator parks a row for any other reason, by hand with a recorded reason
- * ({@code scripts/ops/outbox-park.sh}); the relay counts each such park once, under its
- * lock, with exception="OperatorPark". Stored errors
+ * ({@code scripts/ops/outbox-park.sh}); {@link OperatorParkCounter} counts each such park
+ * once, under the relay lock, with exception="OperatorPark", at the start of every relay
+ * run and on its own schedule while the relay is off. Stored errors
  * and metric tags carry exception class names only, never consent, customer or
  * account ids.
  */
 public class OutboxRelay {
 
-    static final long RELAY_LOCK_KEY = 0x6F665F636F6E73L; // "of_cons"
+    public static final long RELAY_LOCK_KEY = 0x6F665F636F6E73L; // "of_cons"
     /** Correlation id prefix of rows enqueued by db/backfill (no FAPI interaction behind them). */
     static final String BACKFILL_CORRELATION_PREFIX = "backfill:";
     static final String FAILURE_COUNTER = "outbox.send.failures";
-    static final String PARKED_COUNTER = "outbox.parked.events";
-    static final String OPERATOR_PARK = "OperatorPark";
+    static final String PARKED_COUNTER = OperatorParkCounter.PARKED_COUNTER;
+    static final String OPERATOR_PARK = OperatorParkCounter.OPERATOR_PARK;
     static final String SERVICE_ID = "svc-of-consent-authorization";
     private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
 
@@ -90,6 +91,7 @@ public class OutboxRelay {
     private final Duration retention;
     private final RetryPolicy retryPolicy;
     private final MeterRegistry meters;
+    private final OperatorParkCounter operatorParks;
     private final AtomicBoolean halted = new AtomicBoolean(false);
     private int consecutiveHalts;
     private Instant haltedUntil = Instant.MIN;
@@ -112,6 +114,7 @@ public class OutboxRelay {
         this.retention = retention;
         this.retryPolicy = retryPolicy;
         this.meters = meters;
+        this.operatorParks = new OperatorParkCounter(outbox, transactions, meters);
     }
 
     /**
@@ -125,7 +128,7 @@ public class OutboxRelay {
             if (!outbox.tryRelayLock(RELAY_LOCK_KEY)) {
                 return 0;
             }
-            countOperatorParks();
+            operatorParks.countWhileLocked();
             List<OutboxEventJpaEntity> batch = outbox.findRelayableBatch(batchSize);
             Set<String> heldBack = new HashSet<>();
             int sent = 0;
@@ -191,24 +194,8 @@ public class OutboxRelay {
         }
     }
 
-    /** Operator parks happen outside the app; count each one once (this replica holds the relay lock). */
-    private void countOperatorParks() {
-        for (OutboxEventJpaEntity parked : outbox.findUncountedParks()) {
-            parked.markParkCounted();
-            countParked(OPERATOR_PARK);
-            log.warn("Outbox event {} to {} was parked by an operator", parked.getEventId(), parked.getTopic());
-        }
-    }
-
     private void countParked(String exceptionClass) {
-        if (meters != null) {
-            Counter.builder(PARKED_COUNTER)
-                    .description("Outbox rows parked (payload error, or OperatorPark), one increment per row")
-                    .tag("service", SERVICE_ID)
-                    .tag("exception", exceptionClass)
-                    .register(meters)
-                    .increment();
-        }
+        OperatorParkCounter.countParked(meters, exceptionClass);
     }
 
     /** The only errors that park a row automatically (ADR-021 decision 4). */

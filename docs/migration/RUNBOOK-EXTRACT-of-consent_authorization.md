@@ -174,14 +174,14 @@ Each replica runs the expiry sweep every `OPENFINANCE_CONSENT_EXPIRY_SWEEP_INTER
 - Payload errors (RecordTooLarge, Serialization, InvalidTopic) park the row with `parked_reason`, and the relay continues. Later events of the same consent wait behind it.
 - Every other error (authorization, broker, timeout, a producer that cannot be built, anything unclassified) stops the batch without marking any row. The relay retries with backoff, from 1 s up to 5 min. **No row is ever parked automatically because of time.**
 
-Alerts. The metrics carry the common tags `app=<service account>` and `service`.
+Alerts. The metrics carry the common tags `app=<service account>` and `service`. The three alerts are platform rules for every relay; this service ships no outbox alert rule of its own.
 
 | Metric | Alert |
 |---|---|
-| `outbox_oldest_pending_age_seconds` | **Critical page** to the owning squad when `max(outbox_oldest_pending_age_seconds) > 900` for 5 minutes; a warning on any `increase(outbox_send_failures_total[10m]) > 0` (platform rule for every relay, keyed by the `fintechbankx.io/service-id` pod label) |
-| `outbox_send_failures_total{exception}` | Ticket when it rises; the tag is the exception class only |
+| `outbox_oldest_pending_age_seconds` | Platform alert **`OutboxRelayStalled`**: critical page to the owning squad when `max(outbox_oldest_pending_age_seconds) > 900` for 5 minutes |
+| `outbox_send_failures_total{exception}` | Platform alert **`OutboxSendFailures`**: warning on any increase over 10 minutes (`increase(outbox_send_failures_total[10m]) > 0`); the tag is the exception class only |
 | `outbox_relay_halted` | Shows the relay is backing off; read it together with the age alert |
-| `outbox_parked_events_total{exception}` | Counter, one increment per parked row: `exception` is the root-cause class of a payload error, or `OperatorPark` for a park by `outbox-park.sh`. The platform alert **`OutboxEventsParked`** (any increase over 15 minutes, warning, routed by squad with namespace fallback) covers it; this service ships no parked alert rule |
+| `outbox_parked_events_total{exception}` | Counter, one increment per parked row: `exception` is the root-cause class of a payload error, or `OperatorPark` for a park by `outbox-park.sh`. Platform alert **`OutboxEventsParked`**: warning on any increase over 15 minutes, routed by squad with namespace fallback |
 | `outbox_parked_rows` | Gauge: rows parked right now (formerly the gauge `outbox_parked_events`) |
 
 Only an operator parks a row for any other reason, by hand, with a reason. Each command records who, when and why:
@@ -194,7 +194,7 @@ scripts/ops/outbox-park.sh "<consent service conninfo>" replay <event-id> "<reas
 
 `park` moves a `PENDING` row to `PARKED`. `replay` moves it back to `PENDING` and keeps the previous reason in `last_error`. The database refuses a `PARKED` row without a reason.
 
-The relay counts an operator park once on its next run, holding the relay lock (`outbox_parked_events_total{exception="OperatorPark"}`, column `park_counted`). `replay` resets `park_counted = false`, so a later park is counted again; any hand-written replay SQL must do the same. Rows parked before V6 count as already counted.
+An operator park is counted once (`outbox_parked_events_total{exception="OperatorPark"}`, column `park_counted`) by whichever replica next holds the relay lock: the relay at the start of each run, and a scheduled count (`openfinance.outbox.park-count`, every minute, on by default) that runs also while the relay is off. Before cutover step 5 (relay off) a park is therefore counted within about a minute, not delayed until the relay is enabled; with `park-count.enabled=false` and the relay off it would be counted late, never lost. `replay` resets `park_counted = false`, so a later park is counted again; any hand-written replay SQL must do the same. Rows parked before V6 count as already counted.
 
 ## 7. Verification
 
