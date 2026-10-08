@@ -49,9 +49,22 @@ kafka:
     # Secret with the KafkaUser certificate (user.crt, user.key, ca.crt).
     tlsSecretName: kafka-client-tls
 
+# Amazon RDS CA bundle for PostgreSQL TLS (sslmode=verify-full). The platform's
+# trust-manager publishes ConfigMap rds-ca-bundle (key global-bundle.pem) into every
+# service namespace (platform contract, "Database CA bundle"); the chart mounts it
+# read-only into the migration Job container and the service container, and
+# config.DB_URL must point sslrootcert at <mountPath>/<key>.
+databaseCaBundle:
+  configMapName: rds-ca-bundle
+  key: global-bundle.pem
+  mountPath: /etc/fintechbankx/rds-ca
+
 # Non-secret runtime settings, rendered into a ConfigMap.
 config:
-  DB_URL: ""                      # jdbc:postgresql://<aurora-writer-endpoint>:5432/db_of_consent_authorization_<env>?sslmode=require
+  # Required: deploy/terraform output jdbc_url. It must verify Aurora's certificate against
+  # databaseCaBundle; rendering fails otherwise:
+  # jdbc:postgresql://<aurora-writer-endpoint>:5432/db_of_consent_authorization_<env>?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem
+  DB_URL: ""
   # Runtime role: DML only. The schema owner runs Flyway in the migration Job.
   DB_USERNAME: consent_authorization_app
   SPRING_FLYWAY_ENABLED: "false"

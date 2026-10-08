@@ -96,7 +96,17 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: rds-ca-bundle
+              mountPath: {{ .Values.databaseCaBundle.mountPath }}
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir: {}
+        # Platform trust-manager bundle; JDBC verifies Aurora's certificate with it.
+        - name: rds-ca-bundle
+          configMap:
+            name: {{ .Values.databaseCaBundle.configMapName }}
+            items:
+              - key: {{ .Values.databaseCaBundle.key }}
+                path: {{ .Values.databaseCaBundle.key }}
 {{- end }}
