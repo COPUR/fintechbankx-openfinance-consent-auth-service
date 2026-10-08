@@ -106,7 +106,7 @@ Preconditions:
 
 | Step | Action | Rollback |
 |---|---|---|
-| 1 | Deploy. The relay stays off (`OUTBOX_RELAY_ENABLED=false`, the default) and there is no gateway route. The migration Job runs | `helm uninstall` and drop `sc_of_consent_authorization`. Nothing else depends on it |
+| 1 | Deploy with `networkPolicy.dataSubnetCidrs` set to the VPC data subnets (Aurora and MSK; the render fails on an empty list or any `/0` entry). The relay stays off (`OUTBOX_RELAY_ENABLED=false`, the default) and there is no gateway route. The migration Job runs | `helm uninstall` and drop `sc_of_consent_authorization`. Nothing else depends on it |
 | 2 | Run section 2 step 4, then backfill and reconcile until no `fail` remains. Repeat as often as needed | None needed; the monolith is still authoritative |
 | 3 | **Write freeze**: the monolith's consent write paths (create, authorize, revoke, `/oauth2/**`) and its expiry job are paused. Reads continue | Lift the freeze |
 | 4 | Run the final backfill. `reconcile.sh` must report no `fail` | Lift the freeze |

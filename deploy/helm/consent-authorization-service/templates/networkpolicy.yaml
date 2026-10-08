@@ -1,5 +1,13 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- $np := .Values.networkPolicy }}
+{{- if not $np.dataSubnetCidrs }}
+{{- fail "networkPolicy.dataSubnetCidrs is required when networkPolicy.enabled: the VPC data subnet CIDRs for Aurora (5432) and MSK (9098)" }}
+{{- end }}
+{{- range $np.dataSubnetCidrs }}
+{{- if hasSuffix "/0" (toString .) }}
+{{- fail (printf "networkPolicy.dataSubnetCidrs must not contain %s: list the data subnets, not every address" (toString .)) }}
+{{- end }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -61,9 +69,8 @@ spec:
           protocol: TCP
         - port: 4318
           protocol: TCP
-    {{- with $np.dataSubnetCidrs }}
     - to:
-        {{- range . }}
+        {{- range $np.dataSubnetCidrs }}
         - ipBlock:
             cidr: {{ . }}
         {{- end }}
@@ -72,7 +79,6 @@ spec:
           protocol: TCP
         - port: 9098    # MSK IAM listener
           protocol: TCP
-    {{- end }}
     {{- if eq .Values.kafka.profile "strimzi" }}
     - to:
         - namespaceSelector:

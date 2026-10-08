@@ -114,7 +114,9 @@ networkPolicy:
   observabilityNamespace: observability
   # Namespace of istiod (xDS 15012).
   istioNamespace: istio-system
-  # CIDRs of the VPC data subnets: Aurora (5432) and MSK brokers (9098 IAM).
+  # CIDRs of the VPC data subnets: Aurora (5432) and MSK brokers (9098 IAM). Required
+  # while networkPolicy.enabled (the render fails on an empty list or any /0 entry):
+  # set per environment from the platform VPC's data subnets.
   dataSubnetCidrs: []
   # Namespace of the Strimzi cluster, used only with kafka.profile=strimzi (9093).
   strimziNamespace: kafka

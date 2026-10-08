@@ -41,6 +41,16 @@ jobs:
           args="--set image.repository=ci/consent-authorization-service --set image.tag=${{ github.sha }} --set environment=dev"
           if helm template ci "$chart" $args > /dev/null 2>&1; then echo "render must fail without DPOP_PUBLIC_BASE_URL"; exit 1; fi
           args="$args --set config.DPOP_PUBLIC_BASE_URL=https://api.ci.example"
+          # The NetworkPolicy (on by default) needs the VPC data subnet CIDRs (Aurora 5432,
+          # MSK 9098): an empty list or a /0 entry must fail the render.
+          if helm template ci "$chart" $args > /dev/null 2>&1; then echo "render must fail without networkPolicy.dataSubnetCidrs"; exit 1; fi
+          for bad in "0.0.0.0/0" "::/0" "10.20.0.0/24,0.0.0.0/0"; do
+            if helm template ci "$chart" $args --set "networkPolicy.dataSubnetCidrs={$bad}" > /dev/null 2>&1; then
+              echo "render must fail with networkPolicy.dataSubnetCidrs={$bad}"; exit 1
+            fi
+          done
+          helm template ci "$chart" $args --set networkPolicy.enabled=false > /dev/null
+          args="$args --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
           helm lint "$chart" $args
           helm template ci "$chart" $args > /dev/null
           helm template ci "$chart" -f "$chart/values-dev.yaml" $args > /dev/null
@@ -48,7 +58,8 @@ jobs:
       - name: Mesh rules from the platform contract
         run: |
           chart=deploy/helm/consent-authorization-service
-          out="$(helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.tag=t)"
+          out="$(helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.tag=t \
+            --set "networkPolicy.dataSubnetCidrs={10.20.0.0/24}")"
           if echo "$out" | grep -qE 'kind: (PeerAuthentication|DestinationRule)|excludeInboundPorts|excludeOutboundPorts'; then
             echo "chart must not ship PeerAuthentication/DestinationRule or port exclusions with the MSK profile"
             exit 1
