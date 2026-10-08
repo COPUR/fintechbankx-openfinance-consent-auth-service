@@ -76,6 +76,10 @@ public class OutboxEventJpaEntity {
     @Column(name = "parked_reason", length = 512)
     private String parkedReason;
 
+    /** True once this park was counted in outbox_parked_events_total (V6); reset by a replay. */
+    @Column(name = "park_counted", nullable = false)
+    private boolean parkCounted;
+
     public static final String STATUS_PENDING = "PENDING";
     public static final String STATUS_PUBLISHED = "PUBLISHED";
     public static final String STATUS_PARKED = "PARKED";
@@ -120,6 +124,7 @@ public class OutboxEventJpaEntity {
     public String getStatus() { return status; }
     public Instant getParkedAt() { return parkedAt; }
     public String getParkedReason() { return parkedReason; }
+    public boolean isParkCounted() { return parkCounted; }
 
     void markPublished(Instant at) {
         this.publishedAt = at;
@@ -139,5 +144,11 @@ public class OutboxEventJpaEntity {
         this.status = STATUS_PARKED;
         this.parkedAt = at;
         this.parkedReason = "payload error: " + error;
+        this.parkCounted = true;
+    }
+
+    /** An operator park (scripts/ops/outbox-park.sh) has been counted by the relay. */
+    void markParkCounted() {
+        this.parkCounted = true;
     }
 }

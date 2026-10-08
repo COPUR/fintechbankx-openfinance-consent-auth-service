@@ -7,8 +7,11 @@
 #   scripts/ops/outbox-park.sh <consent-service-conninfo> park   <event-id> <reason> [<ticket>]
 #   scripts/ops/outbox-park.sh <consent-service-conninfo> replay <event-id> <reason> [<ticket>]
 #
-# park   PENDING -> PARKED; later events of the same consent wait behind it.
+# park   PENDING -> PARKED; later events of the same consent wait behind it. park_counted
+#        stays false: the relay counts the park once on its next run
+#        (outbox_parked_events_total{exception="OperatorPark"}, platform alert OutboxEventsParked).
 # replay PARKED  -> PENDING; the relay sends it (and the consent's later events) again.
+#        park_counted is reset to false so a later park is counted again.
 # The recorded reason is "<park|replay> by <database user> at <time>: <reason> [<ticket>]";
 # the previous reason is kept in last_error on replay. Passwords come from
 # PGPASSWORD or ~/.pgpass. Exit 1 when the row is not in the expected state.
@@ -36,13 +39,13 @@ SQL
     [ -n "${reason// /}" ] || { echo "a reason is required" >&2; exit 2; }
     if [ "$action" = park ]; then
       sql="UPDATE sc_of_consent_authorization.outbox_event
-              SET status = 'PARKED', parked_at = now(),
+              SET status = 'PARKED', parked_at = now(), park_counted = false,
                   parked_reason = left(format('park by %s at %s: %s %s', current_user, now(), :'reason', :'ticket'), 512)
             WHERE event_id = :'event_id'::uuid AND status = 'PENDING'
         RETURNING event_id;"
     else
       sql="UPDATE sc_of_consent_authorization.outbox_event
-              SET status = 'PENDING', parked_at = NULL,
+              SET status = 'PENDING', parked_at = NULL, park_counted = false,
                   last_error = left(format('replay by %s at %s: %s %s; was parked: %s', current_user, now(),
                                            :'reason', :'ticket', parked_reason), 512),
                   parked_reason = NULL

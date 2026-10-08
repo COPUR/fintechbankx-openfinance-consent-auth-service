@@ -34,6 +34,7 @@ Migrations are in `src/main/resources/db/migration`:
 - `V3` creates the DPoP replay store.
 - `V4` separates the requested accounts from the selected accounts.
 - `V5` adds outbox failure handling.
+- `V6` adds `outbox_event.park_counted` so every park is counted once in `outbox_parked_events_total`.
 - `R__runtime_role_grants.sql` grants the runtime role DML.
 
 The service never reads monolith tables, and the monolith must not read `sc_of_consent_authorization`.
@@ -132,7 +133,8 @@ Alerts. The metrics carry the common tags `app=<service account>` and `service`.
 | `outbox_oldest_pending_age_seconds` | **Critical page** to the owning squad when `max(outbox_oldest_pending_age_seconds) > 900` for 5 minutes; a warning on any `increase(outbox_send_failures_total[10m]) > 0` (platform rule for every relay, keyed by the `fintechbankx.io/service-id` pod label) |
 | `outbox_send_failures_total{exception}` | Ticket when it rises; the tag is the exception class only |
 | `outbox_relay_halted` | Shows the relay is backing off; read it together with the age alert |
-| `outbox_parked_events` | Ticket when above 0 |
+| `outbox_parked_events_total{exception}` | Counter, one increment per parked row: `exception` is the root-cause class of a payload error, or `OperatorPark` for a park by `outbox-park.sh`. The platform alert **`OutboxEventsParked`** (any increase over 15 minutes, warning, routed by squad with namespace fallback) covers it; this service ships no parked alert rule |
+| `outbox_parked_rows` | Gauge: rows parked right now (formerly the gauge `outbox_parked_events`) |
 
 Only an operator parks a row for any other reason, by hand, with a reason. Each command records who, when and why:
 
@@ -143,6 +145,8 @@ scripts/ops/outbox-park.sh "<consent service conninfo>" replay <event-id> "<reas
 ```
 
 `park` moves a `PENDING` row to `PARKED`. `replay` moves it back to `PENDING` and keeps the previous reason in `last_error`. The database refuses a `PARKED` row without a reason.
+
+The relay counts an operator park once on its next run, holding the relay lock (`outbox_parked_events_total{exception="OperatorPark"}`, column `park_counted`). `replay` resets `park_counted = false`, so a later park is counted again; any hand-written replay SQL must do the same. Rows parked before V6 count as already counted.
 
 ## 7. Verification
 

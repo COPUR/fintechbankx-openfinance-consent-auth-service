@@ -46,13 +46,15 @@ public class OutboxConfiguration {
     }
 
     /**
-     * Platform metric outbox_parked_events{service="svc-of-consent-authorization"}:
-     * rows parked by a payload error or by an operator (ADR-021 decision 4). Later
-     * events of the same consent wait behind them. Alert on > 0.
+     * Gauge outbox_parked_rows{service="svc-of-consent-authorization"}: rows parked right
+     * now, by a payload error or by an operator (ADR-021 decision 4). Later events of the
+     * same consent wait behind them. Not named outbox.parked.events: that is the counter
+     * outbox_parked_events_total{exception} (OutboxRelay, platform alert OutboxEventsParked),
+     * and Prometheus refuses a gauge and a counter sharing a base name.
      */
     @Bean
     Gauge outboxParkedEventsGauge(MeterRegistry registry, SpringDataOutboxRepository outbox) {
-        return Gauge.builder("outbox.parked.events", outbox,
+        return Gauge.builder("outbox.parked.rows", outbox,
                         repository -> repository.countByStatus(OutboxEventJpaEntity.STATUS_PARKED))
                 .description("Consent events parked in the outbox; they and later events of the same consent need an operator")
                 .tag("service", SERVICE_ID)

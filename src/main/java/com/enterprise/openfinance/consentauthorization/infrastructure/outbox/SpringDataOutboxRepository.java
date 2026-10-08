@@ -36,6 +36,10 @@ public interface SpringDataOutboxRepository extends JpaRepository<OutboxEventJpa
         """, nativeQuery = true)
     List<OutboxEventJpaEntity> findRelayableBatch(@Param("batchSize") int batchSize);
 
+    /** Parked rows not yet counted in outbox_parked_events_total: operator parks done outside the app. */
+    @Query("select e from OutboxEventJpaEntity e where e.status = 'PARKED' and e.parkCounted = false")
+    List<OutboxEventJpaEntity> findUncountedParks();
+
     @Modifying
     @Query("delete from OutboxEventJpaEntity e where e.publishedAt < :before")
     int deletePublishedBefore(@Param("before") Instant before);

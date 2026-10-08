@@ -306,12 +306,17 @@ as_roles "$ops" "$runtime_conn" park "$event" "consumer cannot read it" "INC-1" 
 check "operator park records who, when and why" \
   "SELECT status || '|' || (parked_reason LIKE 'park by $runtime_role at %: consumer cannot read it INC-1') FROM outbox_event WHERE event_id = '$event'" \
   "PARKED|true"
+check "operator park is left for the relay to count once" \
+  "SELECT park_counted FROM outbox_event WHERE event_id = '$event'" "f"
+psql_q -d "$dst_db" -c "UPDATE sc_of_consent_authorization.outbox_event SET park_counted = true WHERE event_id = '$event'"
 as_roles "$ops" "$runtime_conn" list | grep -q "^$event|PARKED|" || fail "list shows the parked row"
 if as_roles "$ops" "$runtime_conn" park "$event" "again" >/dev/null 2>&1; then fail "parking a parked row must fail"; else echo "ok   parking a parked row refused"; fi
 as_roles "$ops" "$runtime_conn" replay "$event" "consumer fixed" "INC-1" >/dev/null || fail "operator replay failed"
 check "replay makes the row pending again and keeps the history" \
   "SELECT status || '|' || (parked_reason IS NULL) || '|' || (last_error LIKE 'replay by %: consumer fixed INC-1; was parked: park by %') FROM outbox_event WHERE event_id = '$event'" \
   "PENDING|true|true"
+check "replay resets park_counted so a later park is counted again" \
+  "SELECT park_counted FROM outbox_event WHERE event_id = '$event'" "f"
 
 if [ "$failures" -ne 0 ]; then
   echo "Backfill rehearsal FAILED: $failures check(s)" >&2
