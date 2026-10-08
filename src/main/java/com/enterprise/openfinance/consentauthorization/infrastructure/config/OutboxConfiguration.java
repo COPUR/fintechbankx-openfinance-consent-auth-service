@@ -19,6 +19,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 
 @Configuration
 @ConditionalOnProperty(prefix = "openfinance.outbox", name = "enabled", havingValue = "true", matchIfMissing = true)
@@ -46,14 +47,32 @@ public class OutboxConfiguration {
 
     /**
      * Platform metric outbox_parked_events{service="svc-of-consent-authorization"}:
-     * events the relay gave up on (non-retryable failure, or 24 h of retryable
-     * failures). Later events of the same consent wait behind them. Alert on > 0.
+     * rows parked by a payload error or by an operator (ADR-021 decision 4). Later
+     * events of the same consent wait behind them. Alert on > 0.
      */
     @Bean
     Gauge outboxParkedEventsGauge(MeterRegistry registry, SpringDataOutboxRepository outbox) {
         return Gauge.builder("outbox.parked.events", outbox,
                         repository -> repository.countByStatus(OutboxEventJpaEntity.STATUS_PARKED))
-                .description("Consent events parked by the outbox relay; they and later events of the same consent need replay")
+                .description("Consent events parked in the outbox; they and later events of the same consent need an operator")
+                .tag("service", SERVICE_ID)
+                .register(registry);
+    }
+
+    /**
+     * Platform metric outbox_oldest_pending_age_seconds{service="svc-of-consent-authorization"}:
+     * how long the oldest pending row has waited since it was written to the outbox (0 when
+     * none is pending). Non-payload failures never park rows, so this is the signal for a
+     * stuck relay; the runbook alert on it pages the owning squad.
+     */
+    @Bean
+    Gauge outboxOldestPendingAgeGauge(MeterRegistry registry, SpringDataOutboxRepository outbox, Clock clock) {
+        return Gauge.builder("outbox.oldest.pending.age.seconds", outbox, repository -> {
+                    Instant oldest = repository.oldestPendingEnqueuedAt();
+                    return oldest == null ? 0 : Math.max(0, Duration.between(oldest, clock.instant()).toSeconds());
+                })
+                .description("Age of the oldest consent event waiting in the outbox")
+                .baseUnit("seconds")
                 .tag("service", SERVICE_ID)
                 .register(registry);
     }
@@ -79,9 +98,22 @@ public class OutboxConfiguration {
                                 @Value("${openfinance.outbox.retention:P7D}") Duration retention,
                                 @Value("${openfinance.outbox.relay.initial-backoff:PT1S}") Duration initialBackoff,
                                 @Value("${openfinance.outbox.relay.max-backoff:PT5M}") Duration maxBackoff,
-                                @Value("${openfinance.outbox.relay.park-after:PT24H}") Duration parkAfter) {
+                                MeterRegistry registry) {
             return new OutboxRelay(outbox, kafka, new TransactionTemplate(transactionManager), clock,
-                    batchSize, sendTimeout, retention, new OutboxRelay.RetryPolicy(initialBackoff, maxBackoff, parkAfter));
+                    batchSize, sendTimeout, retention, new OutboxRelay.RetryPolicy(initialBackoff, maxBackoff), registry);
+        }
+
+        /**
+         * Platform metric outbox_relay_halted{service="svc-of-consent-authorization"}: 1 while
+         * the relay is stopped by a non-payload error (authorization, broker, producer,
+         * unclassified) and backing off (ADR-021 decision 4); no row is parked meanwhile.
+         */
+        @Bean
+        Gauge outboxRelayHaltedGauge(MeterRegistry registry, OutboxRelay relay) {
+            return Gauge.builder("outbox.relay.halted", relay, r -> r.isHalted() ? 1 : 0)
+                    .description("1 while the outbox relay is stopped by a failure that is not the event's fault")
+                    .tag("service", SERVICE_ID)
+                    .register(registry);
         }
 
         @Bean

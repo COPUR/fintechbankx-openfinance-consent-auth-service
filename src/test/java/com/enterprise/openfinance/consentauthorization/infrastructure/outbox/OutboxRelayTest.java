@@ -1,11 +1,15 @@
 package com.enterprise.openfinance.consentauthorization.infrastructure.outbox;
 
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.errors.ClusterAuthorizationException;
 import org.apache.kafka.common.errors.InvalidTopicException;
 import org.apache.kafka.common.errors.NetworkException;
 import org.apache.kafka.common.errors.RecordTooLargeException;
+import org.apache.kafka.common.errors.SaslAuthenticationException;
 import org.apache.kafka.common.errors.SerializationException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
@@ -48,59 +52,17 @@ class OutboxRelayTest {
         when(outbox.tryRelayLock(anyLong())).thenReturn(false);
 
         assertThat(relay.relayOnce()).isZero();
-        verify(outbox, never()).findRelayableBatch(NOW, 50);
+        verify(outbox, never()).findRelayableBatch(50);
         verify(kafka, never()).send(any(ProducerRecord.class));
     }
 
     @Test
-    void aFailedSendHoldsBackLaterEventsOfTheSameConsent() {
-        OutboxEventJpaEntity first = row("CONSENT-1");
-        OutboxEventJpaEntity second = row("CONSENT-1");
-        OutboxEventJpaEntity third = row("CONSENT-1");
-        when(outbox.tryRelayLock(anyLong())).thenReturn(true);
-        when(outbox.findRelayableBatch(NOW, 50)).thenReturn(List.of(first, second, third));
-        when(kafka.send(any(ProducerRecord.class)))
-            .thenReturn(CompletableFuture.completedFuture((SendResult<String, String>) null))
-            .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("broker down")));
-
-        int sent = relay.relayOnce();
-
-        assertThat(sent).isEqualTo(1);
-        assertThat(first.getPublishedAt()).isEqualTo(NOW);
-        assertThat(second.getPublishedAt()).isNull();
-        assertThat(second.getAttempts()).isEqualTo(1);
-        assertThat(second.getLastError()).isEqualTo("IllegalStateException");
-        assertThat(second.getStatus()).isEqualTo("PENDING");
-        assertThat(second.getNextAttemptAt()).isEqualTo(NOW.plusSeconds(1));
-        assertThat(third.getAttempts()).as("held back behind the failed event of the same consent").isZero();
-        verify(kafka, times(2)).send(any(ProducerRecord.class));
-    }
-
-    @Test
-    void aPoisonRowOfOneConsentDoesNotStallTheEventsOfOtherConsents() {
-        OutboxEventJpaEntity poison = row("CONSENT-POISON");
-        OutboxEventJpaEntity revocationOfAnotherConsent = row("CONSENT-OTHER");
-        when(outbox.tryRelayLock(anyLong())).thenReturn(true);
-        when(outbox.findRelayableBatch(NOW, 50)).thenReturn(List.of(poison, revocationOfAnotherConsent));
-        when(kafka.send(any(ProducerRecord.class)))
-            .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("record too large")))
-            .thenReturn(CompletableFuture.completedFuture((SendResult<String, String>) null));
-
-        int sent = relay.relayOnce();
-
-        assertThat(sent).isEqualTo(1);
-        assertThat(poison.getPublishedAt()).isNull();
-        assertThat(poison.getAttempts()).isEqualTo(1);
-        assertThat(revocationOfAnotherConsent.getPublishedAt()).isEqualTo(NOW);
-    }
-
-    @Test
-    void aNonRetryableFailureParksTheRowAtOnceAndHoldsBackOnlyItsConsent() {
+    void aPayloadErrorParksTheRowAndTheNextRowIsSent() {
         OutboxEventJpaEntity tooLarge = row("CONSENT-A");
         OutboxEventJpaEntity laterOfSameConsent = row("CONSENT-A");
         OutboxEventJpaEntity otherConsent = row("CONSENT-B");
         when(outbox.tryRelayLock(anyLong())).thenReturn(true);
-        when(outbox.findRelayableBatch(NOW, 50)).thenReturn(List.of(tooLarge, laterOfSameConsent, otherConsent));
+        when(outbox.findRelayableBatch(50)).thenReturn(List.of(tooLarge, laterOfSameConsent, otherConsent));
         when(kafka.send(any(ProducerRecord.class)))
             .thenReturn(CompletableFuture.failedFuture(new RecordTooLargeException("1.2 MB")))
             .thenReturn(CompletableFuture.completedFuture((SendResult<String, String>) null));
@@ -109,68 +71,123 @@ class OutboxRelayTest {
 
         assertThat(tooLarge.getStatus()).isEqualTo("PARKED");
         assertThat(tooLarge.getParkedAt()).isEqualTo(NOW);
-        assertThat(tooLarge.getLastError()).isEqualTo("RecordTooLargeException");
-        assertThat(laterOfSameConsent.getStatus()).isEqualTo("PENDING");
+        assertThat(tooLarge.getParkedReason()).isEqualTo("payload error: RecordTooLargeException");
+        assertThat(laterOfSameConsent.getStatus()).as("held back behind its consent's parked row").isEqualTo("PENDING");
         assertThat(laterOfSameConsent.getAttempts()).isZero();
-        assertThat(otherConsent.getStatus()).isEqualTo("PUBLISHED");
+        assertThat(otherConsent.getStatus()).as("the relay continues").isEqualTo("PUBLISHED");
+        assertThat(relay.isHalted()).isFalse();
         verify(kafka, times(2)).send(any(ProducerRecord.class));
     }
 
     @Test
-    void serializationAndTopicAuthorizationFailuresAreNotRetried() {
-        assertThat(OutboxRelay.isNonRetryable(new SerializationException("bad"))).isTrue();
-        assertThat(OutboxRelay.isNonRetryable(new TopicAuthorizationException("evt.of.consent.created.v1"))).isTrue();
-        assertThat(OutboxRelay.isNonRetryable(new InvalidTopicException("bad name"))).isTrue();
-        assertThat(OutboxRelay.isNonRetryable(new org.apache.kafka.common.errors.TimeoutException("no broker"))).isFalse();
-        assertThat(OutboxRelay.isNonRetryable(new NetworkException("down"))).isFalse();
+    void onlyRecordTooLargeSerializationAndInvalidTopicArePayloadErrors() {
+        assertThat(OutboxRelay.isPayloadError(new RecordTooLargeException("big"))).isTrue();
+        assertThat(OutboxRelay.isPayloadError(new SerializationException("bad"))).isTrue();
+        assertThat(OutboxRelay.isPayloadError(new InvalidTopicException("bad name"))).isTrue();
+        assertThat(OutboxRelay.isPayloadError(new TopicAuthorizationException("evt.of.consent.created.v1"))).isFalse();
+        assertThat(OutboxRelay.isPayloadError(new SaslAuthenticationException("expired"))).isFalse();
+        assertThat(OutboxRelay.isPayloadError(new ClusterAuthorizationException("denied"))).isFalse();
+        assertThat(OutboxRelay.isPayloadError(new org.apache.kafka.common.errors.TimeoutException("no broker"))).isFalse();
+        assertThat(OutboxRelay.isPayloadError(new NetworkException("down"))).isFalse();
+        assertThat(OutboxRelay.isPayloadError(new IllegalStateException("unknown"))).isFalse();
     }
 
     @Test
-    void aBrokerOutageNeverParksWithin24HoursAndStopsTheRunAfterThreeFailures() {
-        MutableClock clock = new MutableClock(NOW);
-        OutboxRelay outageRelay = new OutboxRelay(outbox, kafka, transactions, clock, 50, Duration.ofSeconds(1),
-            Duration.ofDays(7), OutboxRelay.RetryPolicy.DEFAULT);
+    void anAuthErrorMarksNothingAndStopsTheBatch() {
         OutboxEventJpaEntity a = row("CONSENT-A");
         OutboxEventJpaEntity b = row("CONSENT-B");
-        OutboxEventJpaEntity c = row("CONSENT-C");
-        OutboxEventJpaEntity d = row("CONSENT-D");
         when(outbox.tryRelayLock(anyLong())).thenReturn(true);
-        when(outbox.findRelayableBatch(any(Instant.class), anyInt())).thenReturn(List.of(a, b, c, d));
+        when(outbox.findRelayableBatch(50)).thenReturn(List.of(a, b));
+        when(kafka.send(any(ProducerRecord.class)))
+            .thenReturn(CompletableFuture.failedFuture(new TopicAuthorizationException("evt.of.consent.created.v1")));
+
+        assertThat(relay.relayOnce()).isZero();
+
+        for (OutboxEventJpaEntity row : List.of(a, b)) {
+            assertThat(row.getStatus()).isEqualTo("PENDING");
+            assertThat(row.getParkedAt()).isNull();
+            assertThat(row.getParkedReason()).isNull();
+            assertThat(row.getAttempts()).isZero();
+            assertThat(row.getLastError()).isNull();
+        }
+        assertThat(relay.isHalted()).isTrue();
+        verify(kafka, times(1)).send(any(ProducerRecord.class));
+    }
+
+    @Test
+    void aRetryableErrorThatPersistsPast24HoursStillDoesNotPark() {
+        MutableClock clock = new MutableClock(NOW);
+        OutboxRelay outageRelay = new OutboxRelay(outbox, kafka, transactions, clock, 50, Duration.ofSeconds(1),
+            Duration.ofDays(7), OutboxRelay.RetryPolicy.DEFAULT, null);
+        OutboxEventJpaEntity a = row("CONSENT-A");
+        OutboxEventJpaEntity b = row("CONSENT-B");
+        when(outbox.tryRelayLock(anyLong())).thenReturn(true);
+        when(outbox.findRelayableBatch(anyInt())).thenReturn(List.of(a, b));
         when(kafka.send(any(ProducerRecord.class)))
             .thenReturn(CompletableFuture.failedFuture(new org.apache.kafka.common.errors.TimeoutException("no broker")));
 
-        assertThat(outageRelay.relayOnce()).isZero();
-        assertThat(d.getAttempts()).as("run stopped after three retryable failures").isZero();
-        assertThat(a.getStatus()).isEqualTo("PENDING");
-        assertThat(a.getFirstFailedAt()).isEqualTo(NOW);
+        for (Duration elapsed = Duration.ZERO; elapsed.compareTo(Duration.ofHours(30)) <= 0; elapsed = elapsed.plusMinutes(5)) {
+            clock.set(NOW.plus(elapsed));
+            outageRelay.relayOnce();
+        }
 
-        clock.set(NOW.plus(Duration.ofHours(23)).plusSeconds(3599));
-        outageRelay.relayOnce();
-        assertThat(a.getStatus()).as("23h59m59s of failure: still retrying").isEqualTo("PENDING");
-        assertThat(a.getNextAttemptAt()).isEqualTo(clock.instant().plusSeconds(2));
-
-        clock.set(NOW.plus(Duration.ofHours(24)));
-        outageRelay.relayOnce();
-        assertThat(a.getStatus()).as("24h of continuous failure: parked").isEqualTo("PARKED");
-        assertThat(a.getAttempts()).isEqualTo(3);
+        assertThat(a.getStatus()).as("30 h of broker outage: still pending").isEqualTo("PENDING");
+        assertThat(a.getParkedAt()).isNull();
+        assertThat(a.getAttempts()).isZero();
+        assertThat(b.getAttempts()).isZero();
+        assertThat(outageRelay.isHalted()).isTrue();
+        verify(kafka, never()).send(org.mockito.ArgumentMatchers.argThat(
+            (ProducerRecord<String, String> record) -> "CONSENT-B".equals(record.key())));
     }
 
     @Test
-    void aSuccessfulSendClearsTheFailureHistory() {
-        OutboxEventJpaEntity flaky = row("CONSENT-F");
+    void aProducerThatCannotBeBuiltStopsTheBatchAndTheRelayBacksOffBeforeRetrying() {
+        MutableClock clock = new MutableClock(NOW);
+        OutboxRelay haltingRelay = new OutboxRelay(outbox, kafka, transactions, clock, 50, Duration.ofSeconds(1),
+            Duration.ofDays(7), OutboxRelay.RetryPolicy.DEFAULT, null);
+        OutboxEventJpaEntity a = row("CONSENT-A");
+        OutboxEventJpaEntity b = row("CONSENT-B");
         when(outbox.tryRelayLock(anyLong())).thenReturn(true);
-        when(outbox.findRelayableBatch(NOW, 50)).thenReturn(List.of(flaky));
+        when(outbox.findRelayableBatch(anyInt())).thenReturn(List.of(a, b));
         when(kafka.send(any(ProducerRecord.class)))
-            .thenReturn(CompletableFuture.failedFuture(new NetworkException("blip")))
+            .thenThrow(new KafkaException("Failed to construct kafka producer", new SaslAuthenticationException("no IAM role")))
+            .thenThrow(new KafkaException("Failed to construct kafka producer", new SaslAuthenticationException("no IAM role")))
             .thenReturn(CompletableFuture.completedFuture((SendResult<String, String>) null));
 
-        relay.relayOnce();
-        relay.relayOnce();
+        assertThat(haltingRelay.relayOnce()).isZero();
+        assertThat(a.getStatus()).isEqualTo("PENDING");
+        assertThat(haltingRelay.relayOnce()).as("within the 1 s backoff: no attempt").isZero();
+        verify(kafka, times(1)).send(any(ProducerRecord.class));
 
-        assertThat(flaky.getStatus()).isEqualTo("PUBLISHED");
-        assertThat(flaky.getFirstFailedAt()).isNull();
-        assertThat(flaky.getNextAttemptAt()).isNull();
-        assertThat(flaky.getAttempts()).isEqualTo(2);
+        clock.set(NOW.plusSeconds(1));
+        assertThat(haltingRelay.relayOnce()).as("second halt").isZero();
+        clock.set(NOW.plusSeconds(2));
+        assertThat(haltingRelay.relayOnce()).as("backoff doubled to 2 s: still waiting").isZero();
+        verify(kafka, times(2)).send(any(ProducerRecord.class));
+
+        clock.set(NOW.plusSeconds(3));
+        assertThat(haltingRelay.relayOnce()).as("producer healthy again: both consents in order").isEqualTo(2);
+        assertThat(haltingRelay.isHalted()).isFalse();
+    }
+
+    @Test
+    void everyFailureIsCountedByExceptionClassOnly() {
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        OutboxRelay countingRelay = new OutboxRelay(outbox, kafka, transactions, Clock.fixed(NOW, ZoneOffset.UTC), 50,
+            Duration.ofSeconds(1), Duration.ofDays(7), OutboxRelay.RetryPolicy.DEFAULT, meters);
+        when(outbox.tryRelayLock(anyLong())).thenReturn(true);
+        when(outbox.findRelayableBatch(50)).thenReturn(List.of(row("CONSENT-SECRET-1"), row("CONSENT-SECRET-2")));
+        when(kafka.send(any(ProducerRecord.class)))
+            .thenReturn(CompletableFuture.failedFuture(new RecordTooLargeException("CONSENT-SECRET-1")))
+            .thenReturn(CompletableFuture.failedFuture(new TopicAuthorizationException("denied")));
+
+        countingRelay.relayOnce();
+
+        assertThat(meters.get("outbox.send.failures").tag("exception", "RecordTooLargeException").counter().count()).isOne();
+        assertThat(meters.get("outbox.send.failures").tag("exception", "TopicAuthorizationException").counter().count()).isOne();
+        assertThat(meters.getMeters()).allSatisfy(meter -> assertThat(meter.getId().getTags())
+            .extracting(io.micrometer.core.instrument.Tag::getKey).containsOnly("exception", "service"));
+        assertThat(meters.getMeters()).allSatisfy(meter -> assertThat(meter.getId().toString()).doesNotContain("CONSENT-SECRET"));
     }
 
     @Test
@@ -187,7 +204,7 @@ class OutboxRelayTest {
     @Test
     void retryPolicyRejectsNonsense() {
         org.assertj.core.api.Assertions.assertThatThrownBy(
-                () -> new OutboxRelay.RetryPolicy(Duration.ofMinutes(5), Duration.ofSeconds(1), Duration.ofHours(24)))
+                () -> new OutboxRelay.RetryPolicy(Duration.ofMinutes(5), Duration.ofSeconds(1)))
             .isInstanceOf(IllegalArgumentException.class);
     }
 

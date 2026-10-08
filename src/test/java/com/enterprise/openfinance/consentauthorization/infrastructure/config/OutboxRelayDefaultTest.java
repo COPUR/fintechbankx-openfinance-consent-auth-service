@@ -41,7 +41,11 @@ class OutboxRelayDefaultTest {
     @Test
     void relayRunsOnlyWhenExplicitlyEnabled() {
         runner.withPropertyValues("openfinance.outbox.relay.enabled=true")
-                .run(context -> assertThat(context).hasSingleBean(OutboxRelay.class));
+                .run(context -> {
+                    assertThat(context).hasSingleBean(OutboxRelay.class);
+                    assertThat(context.getBean(MeterRegistry.class).get("outbox.relay.halted")
+                            .tag("service", "svc-of-consent-authorization").gauge().value()).isZero();
+                });
         runner.withPropertyValues("openfinance.outbox.relay.enabled=false")
                 .run(context -> assertThat(context).doesNotHaveBean(OutboxRelay.class));
     }

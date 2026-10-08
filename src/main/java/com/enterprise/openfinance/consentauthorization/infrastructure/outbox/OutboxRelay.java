@@ -1,11 +1,11 @@
 package com.enterprise.openfinance.consentauthorization.infrastructure.outbox;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.errors.InvalidTopicException;
-import org.apache.kafka.common.errors.RecordBatchTooLargeException;
 import org.apache.kafka.common.errors.RecordTooLargeException;
 import org.apache.kafka.common.errors.SerializationException;
-import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Relays committed outbox rows to Kafka in insertion order.
@@ -28,43 +29,47 @@ import java.util.concurrent.TimeUnit;
  * scale out without reordering a consent's events. Consumers de-duplicate on
  * eventId, which makes the at-least-once delivery safe.
  *
- * <p>Failures never stall other consents:
+ * <p>Failure policy, ADR-021 decision 4 (adr-runbooks):
  * <ul>
- *   <li>non-retryable (record too large, serialization, invalid topic, topic
- *       authorization): the row is PARKED at once;</li>
- *   <li>retryable (broker unavailable, timeouts, anything else): the row is retried
- *       with exponential backoff and PARKED only after {@code parkAfter} (24 h) of
- *       continuous failure, so a broker outage never strands rows in manual replay.
- *       After {@value #MAX_CONSECUTIVE_RETRYABLE_FAILURES} retryable failures in a row
- *       the run stops (the broker is probably down).</li>
+ *   <li>payload errors (RecordTooLarge, Serialization, InvalidTopic) park the row and
+ *       the relay continues: that record can never be sent. Only its consent's later
+ *       rows are held back;</li>
+ *   <li>all other errors (authorization, broker unavailable, timeouts, a producer that
+ *       cannot be built, anything unclassified) never park a row automatically, however
+ *       long they last. The relay stops the batch without marking anything, so ordering
+ *       is kept, and retries with backoff: after the n-th halted run in a row it skips
+ *       runs for {@code initialBackoff * 2^(n-1)}, capped at {@code maxBackoff}.</li>
  * </ul>
- * While a consent has a parked row or a row waiting for its retry, its later rows
- * are held back (per-consent order); other consents' rows keep flowing. Parked rows
- * are counted by the {@code outbox.parked.events} gauge and replayed by an operator.
+ * Alerting: {@code outbox.oldest.pending.age.seconds} (pages the owning squad),
+ * {@code outbox.send.failures} tagged by exception class only, {@code outbox.relay.halted}
+ * and {@code outbox.parked.events}. Only an operator parks a row for any other reason,
+ * by hand with a recorded reason ({@code scripts/ops/outbox-park.sh}). Stored errors
+ * and metric tags carry exception class names only, never consent, customer or
+ * account ids.
  */
 public class OutboxRelay {
 
     static final long RELAY_LOCK_KEY = 0x6F665F636F6E73L; // "of_cons"
     /** Correlation id prefix of rows enqueued by db/backfill (no FAPI interaction behind them). */
     static final String BACKFILL_CORRELATION_PREFIX = "backfill:";
-    static final int MAX_CONSECUTIVE_RETRYABLE_FAILURES = 3;
+    static final String FAILURE_COUNTER = "outbox.send.failures";
+    static final String SERVICE_ID = "svc-of-consent-authorization";
     private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
 
-    /** Failure policy of the relay. */
-    public record RetryPolicy(Duration initialBackoff, Duration maxBackoff, Duration parkAfter) {
-        public static final RetryPolicy DEFAULT = new RetryPolicy(Duration.ofSeconds(1), Duration.ofMinutes(5), Duration.ofHours(24));
+    /** Backoff of the whole relay after a run stopped on a non-payload error. */
+    public record RetryPolicy(Duration initialBackoff, Duration maxBackoff) {
+        public static final RetryPolicy DEFAULT = new RetryPolicy(Duration.ofSeconds(1), Duration.ofMinutes(5));
 
         public RetryPolicy {
-            if (initialBackoff.isNegative() || initialBackoff.isZero() || maxBackoff.compareTo(initialBackoff) < 0
-                    || parkAfter.isNegative() || parkAfter.isZero()) {
-                throw new IllegalArgumentException("outbox retry policy needs 0 < initial-backoff <= max-backoff and park-after > 0");
+            if (initialBackoff.isNegative() || initialBackoff.isZero() || maxBackoff.compareTo(initialBackoff) < 0) {
+                throw new IllegalArgumentException("outbox retry policy needs 0 < initial-backoff <= max-backoff");
             }
         }
 
-        /** initialBackoff * 2^(attempts-1), capped at maxBackoff. */
-        Duration backoffAfter(int attempts) {
+        /** initialBackoff * 2^(halts-1), capped at maxBackoff. */
+        Duration backoffAfter(int halts) {
             Duration backoff = initialBackoff;
-            for (int i = 1; i < attempts && backoff.compareTo(maxBackoff) < 0; i++) {
+            for (int i = 1; i < halts && backoff.compareTo(maxBackoff) < 0; i++) {
                 backoff = backoff.multipliedBy(2);
             }
             return backoff.compareTo(maxBackoff) > 0 ? maxBackoff : backoff;
@@ -79,16 +84,20 @@ public class OutboxRelay {
     private final Duration sendTimeout;
     private final Duration retention;
     private final RetryPolicy retryPolicy;
+    private final MeterRegistry meters;
+    private final AtomicBoolean halted = new AtomicBoolean(false);
+    private int consecutiveHalts;
+    private Instant haltedUntil = Instant.MIN;
 
     public OutboxRelay(SpringDataOutboxRepository outbox, KafkaTemplate<String, String> kafka,
                        TransactionTemplate transactions, Clock clock, int batchSize,
                        Duration sendTimeout, Duration retention) {
-        this(outbox, kafka, transactions, clock, batchSize, sendTimeout, retention, RetryPolicy.DEFAULT);
+        this(outbox, kafka, transactions, clock, batchSize, sendTimeout, retention, RetryPolicy.DEFAULT, null);
     }
 
     public OutboxRelay(SpringDataOutboxRepository outbox, KafkaTemplate<String, String> kafka,
                        TransactionTemplate transactions, Clock clock, int batchSize,
-                       Duration sendTimeout, Duration retention, RetryPolicy retryPolicy) {
+                       Duration sendTimeout, Duration retention, RetryPolicy retryPolicy, MeterRegistry meters) {
         this.outbox = outbox;
         this.kafka = kafka;
         this.transactions = transactions;
@@ -97,72 +106,89 @@ public class OutboxRelay {
         this.sendTimeout = sendTimeout;
         this.retention = retention;
         this.retryPolicy = retryPolicy;
+        this.meters = meters;
     }
 
     /**
      * @return number of events published in this run
      */
     public int relayOnce() {
+        if (clock.instant().isBefore(haltedUntil)) {
+            return 0; // backing off after a run stopped on a non-payload error
+        }
         Integer published = transactions.execute(status -> {
             if (!outbox.tryRelayLock(RELAY_LOCK_KEY)) {
                 return 0;
             }
-            List<OutboxEventJpaEntity> batch = outbox.findRelayableBatch(clock.instant(), batchSize);
+            List<OutboxEventJpaEntity> batch = outbox.findRelayableBatch(batchSize);
             Set<String> heldBack = new HashSet<>();
             int sent = 0;
-            int consecutiveRetryable = 0;
+            boolean stopped = false;
             for (OutboxEventJpaEntity row : batch) {
                 if (heldBack.contains(row.getAggregateId())) {
-                    continue; // an earlier event of this consent failed in this run
+                    continue; // an earlier event of this consent was parked in this run
                 }
                 try {
                     kafka.send(toRecord(row)).get(sendTimeout.toMillis(), TimeUnit.MILLISECONDS);
                     row.markPublished(clock.instant());
                     sent++;
-                    consecutiveRetryable = 0;
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    retryable(row, "interrupted");
-                    break;
+                    break; // shutting down; the row stays as it was
                 } catch (Exception e) {
-                    heldBack.add(row.getAggregateId());
-                    Throwable cause = rootCause(e);
-                    if (isNonRetryable(cause)) {
-                        row.markNonRetryableFailure(clock.instant(), cause.getClass().getSimpleName());
-                        log.error("Outbox event {} to {} parked: {} cannot succeed on retry; later events of consent {} are held back",
-                                row.getEventId(), row.getTopic(), cause.getClass().getSimpleName(), row.getAggregateId());
-                        consecutiveRetryable = 0;
-                    } else {
-                        retryable(row, cause.getClass().getSimpleName());
-                        log.warn("Outbox relay could not publish event {} to {}; retrying after backoff",
-                                row.getEventId(), row.getTopic(), e);
-                        if (++consecutiveRetryable >= MAX_CONSECUTIVE_RETRYABLE_FAILURES) {
-                            break; // the broker is probably unavailable; try again next run
-                        }
+                    String error = rootCause(e).getClass().getSimpleName();
+                    countFailure(error);
+                    if (isPayloadError(rootCause(e))) {
+                        row.markPayloadError(clock.instant(), error);
+                        heldBack.add(row.getAggregateId());
+                        log.error("Outbox event {} to {} parked: payload error {}; later events of consent {} are held back",
+                                row.getEventId(), row.getTopic(), error, row.getAggregateId());
+                        continue;
                     }
+                    log.error("Outbox relay stopped by {}: nothing was marked; the batch is retried after backoff",
+                            error, e);
+                    stopped = true;
+                    break;
                 }
             }
+            recordHalt(stopped);
             return sent;
         });
         return published == null ? 0 : published;
     }
 
-    private void retryable(OutboxEventJpaEntity row, String error) {
-        Instant now = clock.instant();
-        row.markRetryableFailure(now, error, retryPolicy.backoffAfter(row.getAttempts() + 1), retryPolicy.parkAfter());
-        if (OutboxEventJpaEntity.STATUS_PARKED.equals(row.getStatus())) {
-            log.error("Outbox event {} to {} parked after failing continuously for {}; later events of consent {} are held back",
-                    row.getEventId(), row.getTopic(), retryPolicy.parkAfter(), row.getAggregateId());
+    /** True when the last run stopped on a non-payload error and the relay is backing off. */
+    public boolean isHalted() {
+        return halted.get();
+    }
+
+    private synchronized void recordHalt(boolean stopped) {
+        halted.set(stopped);
+        if (stopped) {
+            consecutiveHalts++;
+            haltedUntil = clock.instant().plus(retryPolicy.backoffAfter(consecutiveHalts));
+        } else {
+            consecutiveHalts = 0;
+            haltedUntil = Instant.MIN;
         }
     }
 
-    /** Failures that the same record will hit again however often it is retried. */
-    static boolean isNonRetryable(Throwable cause) {
+    private void countFailure(String exceptionClass) {
+        if (meters != null) {
+            Counter.builder(FAILURE_COUNTER)
+                    .description("Failed outbox sends, by exception class")
+                    .tag("service", SERVICE_ID)
+                    .tag("exception", exceptionClass)
+                    .register(meters)
+                    .increment();
+        }
+    }
+
+    /** The only errors that park a row automatically (ADR-021 decision 4). */
+    static boolean isPayloadError(Throwable cause) {
         return cause instanceof RecordTooLargeException
-                || cause instanceof RecordBatchTooLargeException
                 || cause instanceof SerializationException
-                || cause instanceof InvalidTopicException
-                || cause instanceof TopicAuthorizationException;
+                || cause instanceof InvalidTopicException;
     }
 
     private static Throwable rootCause(Throwable e) {

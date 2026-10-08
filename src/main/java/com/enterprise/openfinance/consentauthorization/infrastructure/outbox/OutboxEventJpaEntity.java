@@ -1,13 +1,13 @@
 package com.enterprise.openfinance.consentauthorization.infrastructure.outbox;
 
 import jakarta.persistence.Column;
+import org.hibernate.annotations.ColumnDefault;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
-import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -52,6 +52,11 @@ public class OutboxEventJpaEntity {
     @Column(name = "occurred_at", nullable = false, updatable = false)
     private Instant occurredAt;
 
+    /** Set by the database when the row is inserted (also for rows the backfill writes). */
+    @ColumnDefault("current_timestamp")
+    @Column(name = "enqueued_at", nullable = false, insertable = false, updatable = false)
+    private Instant enqueuedAt;
+
     @Column(name = "published_at")
     private Instant publishedAt;
 
@@ -65,14 +70,11 @@ public class OutboxEventJpaEntity {
     @Column(name = "status", nullable = false, length = 16)
     private String status = STATUS_PENDING;
 
-    @Column(name = "next_attempt_at")
-    private Instant nextAttemptAt;
-
-    @Column(name = "first_failed_at")
-    private Instant firstFailedAt;
-
     @Column(name = "parked_at")
     private Instant parkedAt;
+
+    @Column(name = "parked_reason", length = 512)
+    private String parkedReason;
 
     public static final String STATUS_PENDING = "PENDING";
     public static final String STATUS_PUBLISHED = "PUBLISHED";
@@ -116,49 +118,26 @@ public class OutboxEventJpaEntity {
     public String getLastError() { return lastError; }
 
     public String getStatus() { return status; }
-    public Instant getNextAttemptAt() { return nextAttemptAt; }
-    public Instant getFirstFailedAt() { return firstFailedAt; }
     public Instant getParkedAt() { return parkedAt; }
+    public String getParkedReason() { return parkedReason; }
 
     void markPublished(Instant at) {
         this.publishedAt = at;
         this.status = STATUS_PUBLISHED;
         this.attempts++;
         this.lastError = null;
-        this.nextAttemptAt = null;
-        this.firstFailedAt = null;
     }
 
     /**
-     * A retryable failure (broker unavailable, timeout): retry after {@code backoff},
-     * or park when the row has been failing for {@code parkAfter} without a success.
+     * A payload error (record too large, serialization, invalid topic): this record can
+     * never be sent, so it is parked at once (ADR-021 decision 4). {@code error} is the
+     * exception class name, never a message (messages may echo ids).
      */
-    void markRetryableFailure(Instant at, String error, Duration backoff, Duration parkAfter) {
-        recordFailure(at, error);
-        if (!at.isBefore(firstFailedAt.plus(parkAfter))) {
-            park(at);
-        } else {
-            this.nextAttemptAt = at.plus(backoff);
-        }
-    }
-
-    /** A failure that retrying cannot fix (record too large, serialization, topic authorization). */
-    void markNonRetryableFailure(Instant at, String error) {
-        recordFailure(at, error);
-        park(at);
-    }
-
-    private void recordFailure(Instant at, String error) {
+    void markPayloadError(Instant at, String error) {
         this.attempts++;
-        this.lastError = error == null ? null : error.substring(0, Math.min(error.length(), 512));
-        if (this.firstFailedAt == null) {
-            this.firstFailedAt = at;
-        }
-    }
-
-    private void park(Instant at) {
+        this.lastError = error;
         this.status = STATUS_PARKED;
         this.parkedAt = at;
-        this.nextAttemptAt = null;
+        this.parkedReason = "payload error: " + error;
     }
 }

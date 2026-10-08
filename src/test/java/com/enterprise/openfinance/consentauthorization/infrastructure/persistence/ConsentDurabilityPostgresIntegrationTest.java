@@ -185,7 +185,8 @@ class ConsentDurabilityPostgresIntegrationTest {
 
         staleCopy.revoke("late writer", Instant.now());
         assertThatThrownBy(() -> transactions.executeWithoutResult(status -> consentStore.save(staleCopy)))
-                .isInstanceOf(OptimisticLockingFailureException.class);
+                .isInstanceOf(OptimisticLockingFailureException.class)
+                .hasMessageNotContaining(created.getConsentId());
         assertThat(consentStore.findById(created.getConsentId()).orElseThrow().getStatus()).isEqualTo(ConsentStatus.AUTHORIZED);
     }
 
@@ -272,32 +273,53 @@ class ConsentDurabilityPostgresIntegrationTest {
     }
 
     @Test
-    void relayableBatchHoldsBackLaterEventsOfAConsentWithAParkedOrBackedOffEvent() {
+    void relayableBatchHoldsBackOnlyLaterEventsOfAConsentWithAParkedEvent() {
         Instant now = Instant.now();
-        insertOutbox("PARKED-1", "CONSENT-P", "PARKED", null, now);
-        insertOutbox("LATER-OF-PARKED", "CONSENT-P", "PENDING", null, null);
-        insertOutbox("BACKOFF-1", "CONSENT-B", "PENDING", now.plusSeconds(60), null);
-        insertOutbox("LATER-OF-BACKOFF", "CONSENT-B", "PENDING", null, null);
-        insertOutbox("DUE-RETRY", "CONSENT-R", "PENDING", now.minusSeconds(1), null);
-        insertOutbox("FREE-1", "CONSENT-F", "PENDING", null, null);
-        insertOutbox("FREE-2", "CONSENT-F", "PENDING", null, null);
+        insertOutbox("PARKED-1", "CONSENT-P", "PARKED", now);
+        insertOutbox("LATER-OF-PARKED", "CONSENT-P", "PENDING", null);
+        insertOutbox("FREE-1", "CONSENT-F", "PENDING", null);
+        insertOutbox("FREE-2", "CONSENT-F", "PENDING", null);
+        insertOutbox("OTHER-1", "CONSENT-O", "PENDING", null);
 
-        List<String> relayable = transactions.execute(status -> outbox.findRelayableBatch(now, 50).stream()
+        List<String> relayable = transactions.execute(status -> outbox.findRelayableBatch(50).stream()
                 .map(row -> row.getCorrelationId()).toList());
 
-        assertThat(relayable).containsExactly("DUE-RETRY", "FREE-1", "FREE-2");
+        assertThat(relayable).containsExactly("FREE-1", "FREE-2", "OTHER-1");
         assertThat(outbox.countByStatus("PARKED")).isOne();
-        assertThat(outbox.countByStatus("PENDING")).isEqualTo(6);
+        assertThat(outbox.countByStatus("PENDING")).isEqualTo(4);
     }
 
-    private void insertOutbox(String marker, String consentId, String status, Instant nextAttemptAt, Instant parkedAt) {
+    @Test
+    void aParkedRowNeedsAReason() {
+        assertThatThrownBy(() -> jdbc.update("insert into " + SCHEMA + "outbox_event (event_id, aggregate_type, aggregate_id, "
+                        + "aggregate_version, event_type, topic, payload, correlation_id, occurred_at, status, parked_at) "
+                        + "values (gen_random_uuid(), 'Consent', 'CONSENT-X', 0, 'OpenFinance.Consent.Created.v1', "
+                        + "'evt.of.consent.created.v1', '{}'::jsonb, 'NO-REASON', now(), 'PARKED', now())"))
+                .hasMessageContaining("ck_outbox_parked_reason");
+    }
+
+    @Test
+    void oldestPendingAgeCountsFromEnqueueingNotFromTheEventTime() {
+        assertThat(outbox.oldestPendingEnqueuedAt()).as("no pending rows").isNull();
+        insertOutbox("BACKFILLED", "CONSENT-OLD", "PENDING", null);
+        jdbc.update("update " + SCHEMA + "outbox_event set occurred_at = now() - interval '200 days', "
+                + "enqueued_at = now() - interval '120 seconds' where correlation_id = 'BACKFILLED'");
+        insertOutbox("PARKED-OLD", "CONSENT-PARKED", "PARKED", Instant.now());
+        jdbc.update("update " + SCHEMA + "outbox_event set enqueued_at = now() - interval '9 days' "
+                + "where correlation_id = 'PARKED-OLD'");
+
+        long ageSeconds = java.time.Duration.between(outbox.oldestPendingEnqueuedAt(), Instant.now()).toSeconds();
+        assertThat(ageSeconds).isBetween(119L, 180L);
+    }
+
+    private void insertOutbox(String marker, String consentId, String status, Instant parkedAt) {
         jdbc.update("insert into " + SCHEMA + "outbox_event (event_id, aggregate_type, aggregate_id, aggregate_version, "
-                        + "event_type, topic, payload, correlation_id, occurred_at, status, next_attempt_at, parked_at) "
+                        + "event_type, topic, payload, correlation_id, occurred_at, status, parked_at, parked_reason) "
                         + "values (gen_random_uuid(), 'Consent', ?, 0, 'OpenFinance.Consent.Created.v1', "
                         + "'evt.of.consent.created.v1', '{}'::jsonb, ?, now(), ?, ?, ?)",
                 consentId, marker, status,
-                nextAttemptAt == null ? null : java.sql.Timestamp.from(nextAttemptAt),
-                parkedAt == null ? null : java.sql.Timestamp.from(parkedAt));
+                parkedAt == null ? null : java.sql.Timestamp.from(parkedAt),
+                parkedAt == null ? null : "test fixture");
     }
 
     private static CreateConsentCommand command(String customerId, Set<String> accountIds) {

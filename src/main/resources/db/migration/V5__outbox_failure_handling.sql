@@ -1,22 +1,23 @@
--- Outbox failure handling (additive). attempts and last_error already exist (V2).
---   status           PENDING -> PUBLISHED, or PARKED when the row cannot be sent.
---   next_attempt_at  backoff for retryable failures (broker unavailable, timeouts).
---   first_failed_at  start of the current run of failures; a retryable failure
---                    parks the row only after openfinance.outbox.relay.park-after
---                    (default 24 h) of continuous failure.
---   parked_at        when the row was parked. Non-retryable failures (record too
---                    large, serialization, invalid topic, topic authorization) park
---                    at once.
--- While a row is pending in backoff or parked, later rows of the same consent
--- (aggregate_id) are held back, so consumers never see events out of order.
--- Operators replay a parked row with:
---   UPDATE outbox_event SET status = 'PENDING', next_attempt_at = NULL,
---          first_failed_at = NULL, parked_at = NULL WHERE event_id = '<id>';
+-- Outbox failure handling (additive), ADR-021 decision 4. attempts and last_error
+-- already exist (V2).
+--   status         PENDING -> PUBLISHED, or PARKED.
+--   parked_at      when the row was parked.
+--   parked_reason  why: the exception class for a payload error the relay parked
+--                  (RecordTooLarge, Serialization, InvalidTopic), or the operator's
+--                  reason for a row parked by hand. Any other failure never parks a
+--                  row automatically, however long it lasts: the relay stops the
+--                  batch without marking anything and retries with backoff.
+--   enqueued_at    when the row was written here (occurred_at of a backfilled row is
+--                  the monolith's historical event time); drives the
+--                  outbox.oldest.pending.age.seconds gauge.
+-- While a consent has a parked row its later rows are held back, so consumers
+-- never see events out of order. Park and replay by hand with
+-- scripts/ops/outbox-park.sh (runbook section 6).
 
 ALTER TABLE outbox_event ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'PENDING';
-ALTER TABLE outbox_event ADD COLUMN next_attempt_at TIMESTAMPTZ;
-ALTER TABLE outbox_event ADD COLUMN first_failed_at TIMESTAMPTZ;
 ALTER TABLE outbox_event ADD COLUMN parked_at TIMESTAMPTZ;
+ALTER TABLE outbox_event ADD COLUMN parked_reason VARCHAR(512);
+ALTER TABLE outbox_event ADD COLUMN enqueued_at TIMESTAMPTZ NOT NULL DEFAULT now();
 
 UPDATE outbox_event SET status = 'PUBLISHED' WHERE published_at IS NOT NULL;
 
@@ -25,5 +26,7 @@ ALTER TABLE outbox_event ADD CONSTRAINT ck_outbox_published_status
     CHECK ((status = 'PUBLISHED') = (published_at IS NOT NULL));
 ALTER TABLE outbox_event ADD CONSTRAINT ck_outbox_parked_status
     CHECK ((status = 'PARKED') = (parked_at IS NOT NULL));
+ALTER TABLE outbox_event ADD CONSTRAINT ck_outbox_parked_reason
+    CHECK (status <> 'PARKED' OR coalesce(length(trim(parked_reason)), 0) > 0);
 
 CREATE INDEX ix_outbox_open_by_aggregate ON outbox_event (aggregate_id, created_seq) WHERE status <> 'PUBLISHED';
