@@ -1,4 +1,4 @@
-package com.enterprise.openfinance.consentauthorization.jwtlifecycle.application;
+package com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.port.out;
 
 import java.time.Instant;
 

@@ -10,7 +10,9 @@ import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.port.
 import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.port.out.InternalCredentialPort;
 import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.port.out.InternalJwtPort;
 import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.port.out.InternalTokenSessionPort;
+import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.port.out.LoginAttemptGuard;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -39,6 +41,7 @@ public class InternalJwtLifecycleService implements InternalJwtLifecycleUseCase 
     }
 
     @Override
+    @Transactional
     public InternalTokenIssueResult authenticate(InternalAuthenticateCommand command) {
         Instant now = Instant.now(clock);
         loginAttemptGuard.checkAllowed(command.username(), now);
@@ -62,6 +65,7 @@ public class InternalJwtLifecycleService implements InternalJwtLifecycleUseCase 
     }
 
     @Override
+    @Transactional(readOnly = true)
     public InternalTokenPrincipal validateBearerToken(String authorizationHeader) {
         Instant now = Instant.now(clock);
         String token = extractBearerToken(authorizationHeader);
@@ -73,6 +77,7 @@ public class InternalJwtLifecycleService implements InternalJwtLifecycleUseCase 
     }
 
     @Override
+    @Transactional
     public void logout(String authorizationHeader) {
         InternalTokenPrincipal principal = validateBearerToken(authorizationHeader);
         tokenSessionPort.deactivate(principal.jti(), Instant.now(clock));
@@ -94,4 +99,3 @@ public class InternalJwtLifecycleService implements InternalJwtLifecycleUseCase 
         return token;
     }
 }
-

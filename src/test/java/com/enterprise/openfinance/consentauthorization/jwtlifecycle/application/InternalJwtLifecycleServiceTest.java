@@ -1,5 +1,6 @@
 package com.enterprise.openfinance.consentauthorization.jwtlifecycle.application;
 
+import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.port.out.LoginAttemptGuard;
 import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.command.InternalAuthenticateCommand;
 import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.exception.InternalAuthenticationException;
 import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.exception.InternalTokenUnauthorizedException;

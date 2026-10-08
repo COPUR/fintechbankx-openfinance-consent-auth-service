@@ -1,8 +1,11 @@
 package com.enterprise.openfinance.consentauthorization.application;
 
 import com.enterprise.openfinance.consentauthorization.domain.command.CreateConsentCommand;
+import com.enterprise.openfinance.consentauthorization.domain.event.ConsentEventType;
+import com.enterprise.openfinance.consentauthorization.domain.event.ConsentLifecycleEvent;
 import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
 import com.enterprise.openfinance.consentauthorization.domain.model.ConsentStatus;
+import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentEventPort;
 import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentStore;
 import org.junit.jupiter.api.Test;
 
@@ -24,11 +27,12 @@ class ConsentManagementServiceTest {
 
     private static final Instant NOW = Instant.parse("2026-02-09T10:00:00Z");
     private static final Clock FIXED_CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
+    private static final ConsentEventPort NO_OP_EVENTS = event -> { };
 
     @Test
     void shouldCreateAuthorizeAndRevokeConsent() {
         ConsentStore store = new InMemoryStore();
-        ConsentManagementService service = new ConsentManagementService(store, FIXED_CLOCK);
+        ConsentManagementService service = new ConsentManagementService(store, NO_OP_EVENTS, FIXED_CLOCK);
 
         CreateConsentCommand command = new CreateConsentCommand(
                 "CUST-1001",
@@ -53,9 +57,51 @@ class ConsentManagementServiceTest {
     }
 
     @Test
+    void shouldRecordOneFactPerStateChangeAndNoneForRepeatedCommands() {
+        List<ConsentLifecycleEvent> events = new java.util.ArrayList<>();
+        MutableClock clock = new MutableClock(NOW);
+        ConsentManagementService service = new ConsentManagementService(new InMemoryStore(), events::add, clock);
+
+        Consent consent = service.createConsent(new CreateConsentCommand(
+                "CUST-EV-1", "TPP-EV", Set.of("ReadAccounts"), Set.of("ACC-1"), "PFM", NOW.plusSeconds(600)));
+        service.authorizeConsent(consent.getConsentId());
+        service.authorizeConsent(consent.getConsentId());
+        service.revokeConsent(consent.getConsentId(), "customer request");
+        service.revokeConsent(consent.getConsentId(), "customer request");
+
+        Consent expiring = service.createConsent(new CreateConsentCommand(
+                "CUST-EV-2", "TPP-EV", Set.of("ReadAccounts"), "PFM", NOW.plusSeconds(60)));
+        clock.setInstant(NOW.plusSeconds(61));
+        service.getConsent(expiring.getConsentId());
+        service.getConsent(expiring.getConsentId());
+
+        assertThat(events).extracting(ConsentLifecycleEvent::eventType).containsExactly(
+                ConsentEventType.CREATED, ConsentEventType.AUTHORIZED, ConsentEventType.REVOKED,
+                ConsentEventType.CREATED, ConsentEventType.EXPIRED);
+        assertThat(events.get(0).accountIds()).containsExactly("ACC-1");
+        assertThat(events.get(2).status()).isEqualTo(ConsentStatus.REVOKED);
+        assertThat(events.get(4).occurredAt()).isEqualTo(NOW.plusSeconds(61));
+    }
+
+    @Test
+    void shouldRecordExpiryWhenAuthorizingAnExpiredConsent() {
+        List<ConsentLifecycleEvent> events = new java.util.ArrayList<>();
+        MutableClock clock = new MutableClock(NOW);
+        ConsentManagementService service = new ConsentManagementService(new InMemoryStore(), events::add, clock);
+        Consent consent = service.createConsent(new CreateConsentCommand(
+                "CUST-EV-3", "TPP-EV", Set.of("ReadAccounts"), "PFM", NOW.plusSeconds(60)));
+        clock.setInstant(NOW.plusSeconds(120));
+
+        assertThatThrownBy(() -> service.authorizeConsent(consent.getConsentId()))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(events).extracting(ConsentLifecycleEvent::eventType)
+                .containsExactly(ConsentEventType.CREATED, ConsentEventType.EXPIRED);
+    }
+
+    @Test
     void shouldListConsentsByCustomer() {
         ConsentStore store = new InMemoryStore();
-        ConsentManagementService service = new ConsentManagementService(store, FIXED_CLOCK);
+        ConsentManagementService service = new ConsentManagementService(store, NO_OP_EVENTS, FIXED_CLOCK);
 
         service.createConsent(new CreateConsentCommand(
                 "CUST-2001", "TPP-01", java.util.Set.of("read_accounts"), "PFM", NOW.plusSeconds(7200)));
@@ -71,7 +117,7 @@ class ConsentManagementServiceTest {
     @Test
     void shouldRejectConsentWithInvalidPermissions() {
         ConsentStore store = new InMemoryStore();
-        ConsentManagementService service = new ConsentManagementService(store, FIXED_CLOCK);
+        ConsentManagementService service = new ConsentManagementService(store, NO_OP_EVENTS, FIXED_CLOCK);
 
         assertThatThrownBy(() -> service.createConsent(new CreateConsentCommand(
                 "CUST-3001",
@@ -88,7 +134,7 @@ class ConsentManagementServiceTest {
     void shouldPersistExpiredStateAndBlockAuthorization() {
         MutableClock clock = new MutableClock(NOW);
         InMemoryStore store = new InMemoryStore();
-        ConsentManagementService service = new ConsentManagementService(store, clock);
+        ConsentManagementService service = new ConsentManagementService(store, NO_OP_EVENTS, clock);
 
         Consent created = service.createConsent(new CreateConsentCommand(
                 "CUST-3002",
@@ -112,7 +158,7 @@ class ConsentManagementServiceTest {
     void shouldPersistExpiredStateWhenReadingConsent() {
         MutableClock clock = new MutableClock(NOW);
         InMemoryStore store = new InMemoryStore();
-        ConsentManagementService service = new ConsentManagementService(store, clock);
+        ConsentManagementService service = new ConsentManagementService(store, NO_OP_EVENTS, clock);
 
         Consent created = service.createConsent(new CreateConsentCommand(
                 "CUST-3003",
@@ -134,7 +180,7 @@ class ConsentManagementServiceTest {
     @Test
     void shouldValidateDependentScopeChecksForActiveConsent() {
         InMemoryStore store = new InMemoryStore();
-        ConsentManagementService service = new ConsentManagementService(store, FIXED_CLOCK);
+        ConsentManagementService service = new ConsentManagementService(store, NO_OP_EVENTS, FIXED_CLOCK);
 
         Consent consent = service.createConsent(new CreateConsentCommand(
                 "CUST-3004",
@@ -159,7 +205,7 @@ class ConsentManagementServiceTest {
     @Test
     void shouldReturnFalseForUnknownConsentInScopeValidation() {
         ConsentStore store = new InMemoryStore();
-        ConsentManagementService service = new ConsentManagementService(store, FIXED_CLOCK);
+        ConsentManagementService service = new ConsentManagementService(store, NO_OP_EVENTS, FIXED_CLOCK);
 
         assertThatCode(() -> assertThat(service.hasActiveConsentForScopes(
                 "CONSENT-UNKNOWN",
@@ -170,7 +216,7 @@ class ConsentManagementServiceTest {
     @Test
     void shouldReturnFalseForBlankConsentIdInScopeValidation() {
         ConsentStore store = new InMemoryStore();
-        ConsentManagementService service = new ConsentManagementService(store, FIXED_CLOCK);
+        ConsentManagementService service = new ConsentManagementService(store, NO_OP_EVENTS, FIXED_CLOCK);
 
         assertThat(service.hasActiveConsentForScopes(" ", Set.of("read_accounts"))).isFalse();
     }
