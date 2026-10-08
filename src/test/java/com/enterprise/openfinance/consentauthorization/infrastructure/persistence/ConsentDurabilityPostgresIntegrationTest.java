@@ -389,6 +389,7 @@ class ConsentDurabilityPostgresIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Timeout(30)
     void aConsentLockedByAnotherReplicaIsSkippedNotWaitedFor() throws Exception {
         Consent locked = consentManagement.createConsent(command("CUST-SWEEP-LOCK", Set.of()));
         Consent free = consentManagement.createConsent(command("CUST-SWEEP-FREE", Set.of()));
@@ -403,20 +404,36 @@ class ConsentDurabilityPostgresIntegrationTest {
                         locked.getConsentId());
                 rowLocked.countDown();
                 try {
-                    release.await();
+                    // Bounded: if the sweep waited for this row instead of skipping it, the
+                    // test fails on lock_timeout or @Timeout rather than hanging.
+                    release.await(20, java.util.concurrent.TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
             }));
-            rowLocked.await();
-            assertThat(consentExpiry.expireDueConsents(50)).as("only the row nobody holds").isEqualTo(1);
-            release.countDown();
-            otherReplica.get();
+            try {
+                assertThat(rowLocked.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                assertThat(consentExpiry.expireDueConsents(50)).as("only the row nobody holds").isEqualTo(1);
+            } finally {
+                release.countDown();
+            }
+            otherReplica.get(20, java.util.concurrent.TimeUnit.SECONDS);
         }
 
         assertThat(consentExpiry.expireDueConsents(50)).as("the skipped row on the next sweep").isEqualTo(1);
         assertThat(jdbc.queryForObject("select count(*) from " + SCHEMA + "outbox_event where topic = "
                 + "'evt.of.consent.expired.v1'", Long.class)).isEqualTo(2);
+    }
+
+    @Test
+    void theSweepTransactionWaitsAtMostTwoSecondsForARowLock() {
+        String lockTimeout = transactions.execute(status -> {
+            consentStore.lockDueForExpiry(Instant.now(), 1);
+            return jdbc.queryForObject("select current_setting('lock_timeout')", String.class);
+        });
+        assertThat(lockTimeout).as("SET LOCAL lock_timeout in the sweep transaction").isEqualTo("2s");
+        assertThat(jdbc.queryForObject("select current_setting('lock_timeout')", String.class))
+                .as("local to that transaction").isEqualTo("0");
     }
 
     private void backdateExpiry(String consentId) {
