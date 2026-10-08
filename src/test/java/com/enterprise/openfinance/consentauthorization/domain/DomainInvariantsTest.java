@@ -7,12 +7,12 @@ import com.enterprise.openfinance.consentauthorization.domain.model.Authorizatio
 import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
 import com.enterprise.openfinance.consentauthorization.domain.model.ConsentStatus;
 import com.enterprise.openfinance.consentauthorization.domain.model.TokenResult;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.command.InternalAuthenticateCommand;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.exception.InternalAuthenticationException;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.model.InternalSystemSecretRecord;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.model.InternalTokenIssueResult;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.model.InternalTokenPrincipal;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.model.InternalTokenSession;
+import com.enterprise.openfinance.consentauthorization.domain.jwtlifecycle.command.InternalAuthenticateCommand;
+import com.enterprise.openfinance.consentauthorization.domain.jwtlifecycle.exception.InternalAuthenticationException;
+import com.enterprise.openfinance.consentauthorization.domain.jwtlifecycle.model.InternalSystemSecretRecord;
+import com.enterprise.openfinance.consentauthorization.domain.jwtlifecycle.model.InternalTokenIssueResult;
+import com.enterprise.openfinance.consentauthorization.domain.jwtlifecycle.model.InternalTokenPrincipal;
+import com.enterprise.openfinance.consentauthorization.domain.jwtlifecycle.model.InternalTokenSession;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 

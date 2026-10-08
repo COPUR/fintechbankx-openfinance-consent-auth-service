@@ -75,7 +75,7 @@ Bu repository, FinTechBankX DDD/EDA dönüşümünde **svc-of-consent-authorizat
 | Data split from the monolith | [RUNBOOK-EXTRACT-of-consent_authorization](docs/migration/RUNBOOK-EXTRACT-of-consent_authorization.md) |
 | Deployment and Well-Architected mapping | [DEPLOYMENT_AND_WELL_ARCHITECTED](docs/architecture/DEPLOYMENT_AND_WELL_ARCHITECTED.md) |
 
-Layout: `domain` (consent, PKCE grant, events, ports) <- `application` (use cases) <- `infrastructure` (REST, security, JPA, outbox); the internal JWT lifecycle lives in `jwtlifecycle` with the same layering. ArchUnit rules in `HexagonalArchitectureTest` run under `check`.
+Layout: `domain` (consent, PKCE grant, events, ports) <- `application` (use cases) <- `infrastructure` (REST, security, JPA, outbox); the internal JWT lifecycle sits in the same layers as `domain.jwtlifecycle`, `application.jwtlifecycle` and `infrastructure.jwtlifecycle` (the package root is pinned: the only domain package is `com.enterprise.openfinance.consentauthorization.domain`). ArchUnit rules in `HexagonalArchitectureTest` run under `check`.
 
 <!-- cell-architecture-start -->
 ## Cell-Based Architecture

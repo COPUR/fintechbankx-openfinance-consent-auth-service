@@ -2,7 +2,7 @@ package com.enterprise.openfinance.consentauthorization.infrastructure.config;
 
 import com.enterprise.openfinance.consentauthorization.application.PkceTokenPolicy;
 import com.enterprise.openfinance.consentauthorization.infrastructure.security.SoftHsmProperties;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.infrastructure.config.InternalSecurityProperties;
+import com.enterprise.openfinance.consentauthorization.infrastructure.jwtlifecycle.config.InternalSecurityProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;

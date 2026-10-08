@@ -18,8 +18,8 @@ import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.Spr
 import com.enterprise.openfinance.consentauthorization.domain.exception.OAuthProtocolException;
 import com.enterprise.openfinance.consentauthorization.infrastructure.security.DpopReplayStore;
 import com.enterprise.openfinance.consentauthorization.infrastructure.security.DpopTestSupport;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.model.InternalTokenSession;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.port.out.InternalTokenSessionPort;
+import com.enterprise.openfinance.consentauthorization.domain.jwtlifecycle.model.InternalTokenSession;
+import com.enterprise.openfinance.consentauthorization.domain.jwtlifecycle.port.out.InternalTokenSessionPort;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;

@@ -12,8 +12,8 @@ import com.enterprise.openfinance.consentauthorization.domain.port.out.Authoriza
 import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentStore;
 import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.OutboxEventJpaEntity;
 import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.SpringDataOutboxRepository;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.model.InternalTokenSession;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.port.out.InternalTokenSessionPort;
+import com.enterprise.openfinance.consentauthorization.domain.jwtlifecycle.model.InternalTokenSession;
+import com.enterprise.openfinance.consentauthorization.domain.jwtlifecycle.port.out.InternalTokenSessionPort;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;

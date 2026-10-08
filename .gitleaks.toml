@@ -30,5 +30,5 @@ paths = [
 [[allowlists]]
 description = "Allow deterministic InternalSystemSecretApiIntegrationTest fixture"
 paths = [
-  '''src/test/java/com/enterprise/openfinance/consentauthorization/jwtlifecycle/infrastructure/integration/InternalSystemSecretApiIntegrationTest\.java'''
+  '''src/test/java/com/enterprise/openfinance/consentauthorization/infrastructure/jwtlifecycle/integration/InternalSystemSecretApiIntegrationTest\.java'''
 ]

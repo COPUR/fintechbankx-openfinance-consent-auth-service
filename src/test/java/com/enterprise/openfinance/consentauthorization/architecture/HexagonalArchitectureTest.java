@@ -13,15 +13,16 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 
 /**
- * ADR-028 layer rules for svc-of-consent-authorization (both the consent and the
- * internal JWT lifecycle slices). Runs under ./gradlew check.
+ * ADR-028 layer rules for svc-of-consent-authorization. The internal JWT lifecycle
+ * slice lives in the same layers (domain.jwtlifecycle, application.jwtlifecycle,
+ * infrastructure.jwtlifecycle). Runs under ./gradlew check.
  */
 class HexagonalArchitectureTest {
 
     private static final String ROOT = "com.enterprise.openfinance.consentauthorization";
-    private static final String[] DOMAIN = {ROOT + ".domain..", ROOT + ".jwtlifecycle.domain.."};
-    private static final String[] APPLICATION = {ROOT + ".application..", ROOT + ".jwtlifecycle.application.."};
-    private static final String[] INFRASTRUCTURE = {ROOT + ".infrastructure..", ROOT + ".jwtlifecycle.infrastructure.."};
+    private static final String[] DOMAIN = {ROOT + ".domain.."};
+    private static final String[] APPLICATION = {ROOT + ".application.."};
+    private static final String[] INFRASTRUCTURE = {ROOT + ".infrastructure.."};
 
     private static final JavaClasses CLASSES = new ClassFileImporter()
             .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
@@ -57,6 +58,28 @@ class HexagonalArchitectureTest {
     void outboundPortImplementationsLiveInInfrastructure() {
         classes().that().implement(resideInAPackage("..domain.port.out.."))
                 .should().resideInAnyPackage(INFRASTRUCTURE)
+                .check(CLASSES);
+    }
+
+    /**
+     * Pinned package root (cicd-templates rule 5): the layers sit directly under
+     * ROOT, so the only domain package is ROOT.domain (sub-packages such as
+     * domain.jwtlifecycle are allowed beneath it), and likewise for application
+     * and infrastructure.
+     */
+    @Test
+    void theOnlyLayerPackagesAreThoseDirectlyUnderTheRoot() {
+        noClasses().that().resideInAPackage("..domain..")
+                .should().resideOutsideOfPackage(ROOT + ".domain..")
+                .as("the only domain package is " + ROOT + ".domain..")
+                .check(CLASSES);
+        noClasses().that().resideInAPackage("..application..")
+                .should().resideOutsideOfPackage(ROOT + ".application..")
+                .as("the only application package is " + ROOT + ".application..")
+                .check(CLASSES);
+        noClasses().that().resideInAPackage("..infrastructure..")
+                .should().resideOutsideOfPackage(ROOT + ".infrastructure..")
+                .as("the only infrastructure package is " + ROOT + ".infrastructure..")
                 .check(CLASSES);
     }
 

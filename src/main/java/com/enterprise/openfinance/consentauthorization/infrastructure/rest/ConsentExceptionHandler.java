@@ -5,8 +5,8 @@ import com.enterprise.openfinance.consentauthorization.domain.exception.AccountS
 import com.enterprise.openfinance.consentauthorization.domain.exception.OAuthProtocolException;
 import com.enterprise.openfinance.consentauthorization.infrastructure.rest.dto.ErrorResponse;
 import com.enterprise.openfinance.consentauthorization.infrastructure.rest.dto.OAuthErrorResponse;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.exception.InternalAuthenticationException;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.exception.InternalTokenUnauthorizedException;
+import com.enterprise.openfinance.consentauthorization.domain.jwtlifecycle.exception.InternalAuthenticationException;
+import com.enterprise.openfinance.consentauthorization.domain.jwtlifecycle.exception.InternalTokenUnauthorizedException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
