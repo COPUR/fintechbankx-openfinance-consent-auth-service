@@ -1,5 +1,181 @@
-include:
-  - local: '/ci/templates/microservice/gitlab-ci.yml'
+# GitLab CI for svc-of-consent-authorization. Self-contained: the repository is its own
+# root (no SERVICE_DIR, no included template) and the jobs mirror the GitHub workflows
+# required-gates.yml (ci/build, ci/test, ci/security) and deployability.yml
+# (deploy/container-image, deploy/helm, deploy/terraform, deploy/data-split-rehearsal).
+# Shared logic lives in scripts/ so both CI systems run the same checks. Nothing is
+# pushed or applied from here.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH =~ /^(main|dev|staging)$/
+
+stages:
+  - build
+  - test
+  - deploy-checks
 
 variables:
-  SERVICE_DIR: 'services/openfinance-consent-authorization-service'
+  GRADLE_USER_HOME: "$CI_PROJECT_DIR/.gradle-home"
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false"
+  JAVA_IMAGE: eclipse-temurin:23-jdk
+  NODE_IMAGE: node:22-bookworm
+
+.gradle-cache:
+  cache:
+    key:
+      files: [gradle/wrapper/gradle-wrapper.properties, build.gradle, settings.gradle]
+    paths: [.gradle-home/caches/, .gradle-home/wrapper/]
+
+ci/build:
+  stage: build
+  image: $JAVA_IMAGE
+  extends: .gradle-cache
+  script:
+    - ./gradlew --no-daemon clean assemble -x test
+
+ci/test:
+  stage: test
+  image: $JAVA_IMAGE
+  extends: .gradle-cache
+  services:
+    - name: postgres:16-alpine
+      alias: postgres
+  variables:
+    POSTGRES_DB: db_of_consent_authorization_test
+    POSTGRES_USER: consent_test
+    POSTGRES_PASSWORD: consent_test
+    # PostgreSQL integration tests fail, not skip, in CI without TEST_DB_URL (PostgresTestDatabase).
+    TEST_DB_URL: jdbc:postgresql://postgres:5432/db_of_consent_authorization_test
+    TEST_DB_USERNAME: consent_test
+    TEST_DB_PASSWORD: consent_test
+  script:
+    # check = unit, API, PostgreSQL and ArchUnit tests plus the JaCoCo coverage gate.
+    - ./gradlew --no-daemon check
+  artifacts:
+    when: always
+    reports:
+      junit: build/test-results/test/*.xml
+
+ci/test-change:
+  # ADR-029: a merge request that changes src/main ships test changes, unless it is
+  # labelled no-behaviour-change.
+  stage: test
+  image: $NODE_IMAGE
+  variables:
+    GIT_DEPTH: 0
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - |
+      changed="$(git diff --name-only "origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}...HEAD")"
+      main_changes="$(echo "$changed" | grep -E '^src/main/' || true)"
+      test_changes="$(echo "$changed" | grep -E '^src/test/' || true)"
+      if [ -n "$main_changes" ] && [ -z "$test_changes" ]; then
+        if echo ",${CI_MERGE_REQUEST_LABELS}," | grep -q ',no-behaviour-change,'; then
+          echo "src/main changed without src/test changes; allowed by label no-behaviour-change."
+        else
+          echo "ADR-029: this merge request changes src/main but no file under src/test:"
+          echo "$main_changes"
+          exit 1
+        fi
+      else
+        echo "ADR-029 test-change check passed."
+      fi
+
+ci/contracts:
+  # OpenAPI lint, breaking-change and FAPI/DPoP guards; AsyncAPI validate plus the
+  # catalog breaking-change rules against origin/main (ADR-019 section 5).
+  stage: test
+  image: $NODE_IMAGE
+  variables:
+    GIT_DEPTH: 0
+    BASE_REF: origin/main
+    NPM_CONFIG_CACHE: "$CI_PROJECT_DIR/.npm"
+  script:
+    - git fetch origin main:refs/remotes/origin/main || git fetch origin main
+    - npx -y @redocly/cli@1.27.1 lint api/openapi/*.yaml
+    - |
+      tmpdir="$(mktemp -d)"
+      curl -sSfL https://github.com/oasdiff/oasdiff/releases/download/v1.12.1/oasdiff_1.12.1_linux_amd64.tar.gz \
+        | tar -xz -C "$tmpdir"
+      install "$tmpdir/oasdiff" /usr/local/bin/oasdiff
+    - ./scripts/ci/oasdiff-breaking.sh
+    - ./scripts/ci/fapi-dpop-guard.sh
+    - ./scripts/ci/asyncapi-gate.sh
+    - |
+      if grep -R -nE "Map<\s*String\s*,\s*Object\s*>" src/main/java --include="*Controller.java"; then
+        echo "Generic Map<String,Object> payloads are disallowed in controllers."
+        exit 1
+      fi
+
+ci/security:
+  stage: test
+  image:
+    name: zricethezav/gitleaks:v8.24.3
+    entrypoint: [""]
+  script:
+    - gitleaks detect --source . --no-banner --redact --no-git --config .gitleaks.toml
+
+deploy/container-image:
+  stage: deploy-checks
+  image: docker:27
+  services:
+    - docker:27-dind
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+  script:
+    - docker build --tag "consent-authorization-service:$CI_COMMIT_SHA" .
+    - |
+      user="$(docker image inspect --format '{{.Config.User}}' "consent-authorization-service:$CI_COMMIT_SHA")"
+      echo "image user: $user"
+      test "$user" = "10001:10001"
+
+deploy/helm:
+  stage: deploy-checks
+  image:
+    name: alpine/helm:3.16.3
+    entrypoint: [""]
+  variables:
+    IMAGE_TAG: $CI_COMMIT_SHA
+  script:
+    - apk add --no-cache bash python3
+    - scripts/ci/helm-chart-checks.sh
+
+deploy/terraform:
+  stage: deploy-checks
+  image:
+    name: hashicorp/terraform:1.9.8
+    entrypoint: [""]
+  script:
+    - cd deploy/terraform
+    - terraform fmt -check -recursive
+    - terraform init -backend=false -input=false
+    - terraform validate
+    - |
+      if grep -n "sslmode=require" outputs.tf; then
+        echo "JDBC outputs must use sslmode=verify-full, not sslmode=require"; exit 1
+      fi
+      test "$(grep -c 'sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"' outputs.tf)" -eq 1
+
+deploy/data-split-rehearsal:
+  stage: deploy-checks
+  image: python:3.12-bookworm
+  services:
+    - name: postgres:16-alpine
+      alias: postgres
+    # The monolith's account bindings live in the data services' MongoDB.
+    - name: mongo:7.0
+      alias: mongo
+  variables:
+    POSTGRES_USER: backfill
+    POSTGRES_PASSWORD: backfill
+    PGHOST: postgres
+    PGUSER: backfill
+    PGPASSWORD: backfill
+    MONGO_URI: mongodb://mongo:27017/
+  script:
+    - apt-get update -qq && apt-get install -y -qq postgresql-client > /dev/null
+    - python3 -m pip install --quiet pymongo==4.10.1
+    - scripts/migration/verify-backfill.sh
