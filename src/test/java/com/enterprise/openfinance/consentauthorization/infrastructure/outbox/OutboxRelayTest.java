@@ -191,6 +191,60 @@ class OutboxRelayTest {
     }
 
     @Test
+    void aPayloadErrorIsCountedAsAParkedEventTaggedWithItsClass() {
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        OutboxRelay countingRelay = new OutboxRelay(outbox, kafka, transactions, Clock.fixed(NOW, ZoneOffset.UTC), 50,
+            Duration.ofSeconds(1), Duration.ofDays(7), OutboxRelay.RetryPolicy.DEFAULT, meters);
+        OutboxEventJpaEntity tooLarge = row("CONSENT-A");
+        when(outbox.tryRelayLock(anyLong())).thenReturn(true);
+        when(outbox.findRelayableBatch(50)).thenReturn(List.of(tooLarge));
+        when(kafka.send(any(ProducerRecord.class)))
+            .thenReturn(CompletableFuture.failedFuture(new RecordTooLargeException("1.2 MB")));
+
+        countingRelay.relayOnce();
+
+        assertThat(meters.get("outbox.parked.events").tag("exception", "RecordTooLargeException").counter().count())
+            .isOne();
+        assertThat(tooLarge.isParkCounted()).as("the relay's own park is counted when it parks").isTrue();
+        assertThat(meters.find("outbox.parked.events").tag("exception", "OperatorPark").counter()).isNull();
+    }
+
+    @Test
+    void anOperatorParkIsCountedOnceByTheRelay() {
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        OutboxRelay countingRelay = new OutboxRelay(outbox, kafka, transactions, Clock.fixed(NOW, ZoneOffset.UTC), 50,
+            Duration.ofSeconds(1), Duration.ofDays(7), OutboxRelay.RetryPolicy.DEFAULT, meters);
+        OutboxEventJpaEntity operatorParked = row("CONSENT-OP");
+        // What scripts/ops/outbox-park.sh leaves behind: PARKED with a reason, park_counted still false.
+        org.springframework.test.util.ReflectionTestUtils.setField(operatorParked, "status", "PARKED");
+        org.springframework.test.util.ReflectionTestUtils.setField(operatorParked, "parkedAt", NOW);
+        org.springframework.test.util.ReflectionTestUtils.setField(operatorParked, "parkedReason", "park by ops: INC-1");
+        when(outbox.tryRelayLock(anyLong())).thenReturn(true);
+        when(outbox.findUncountedParks()).thenReturn(List.of(operatorParked)).thenReturn(List.of());
+
+        countingRelay.relayOnce();
+        countingRelay.relayOnce();
+
+        assertThat(operatorParked.isParkCounted()).isTrue();
+        assertThat(meters.get("outbox.parked.events").tag("exception", "OperatorPark").counter().count())
+            .as("counted once, not on every run").isOne();
+        verify(kafka, never()).send(any(ProducerRecord.class));
+    }
+
+    @Test
+    void parksAreNotCountedByAReplicaWithoutTheRelayLock() {
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        OutboxRelay replica = new OutboxRelay(outbox, kafka, transactions, Clock.fixed(NOW, ZoneOffset.UTC), 50,
+            Duration.ofSeconds(1), Duration.ofDays(7), OutboxRelay.RetryPolicy.DEFAULT, meters);
+        when(outbox.tryRelayLock(anyLong())).thenReturn(false);
+
+        replica.relayOnce();
+
+        verify(outbox, never()).findUncountedParks();
+        assertThat(meters.find("outbox.parked.events").counters()).isEmpty();
+    }
+
+    @Test
     void backoffDoublesFromOneSecondUpToFiveMinutes() {
         OutboxRelay.RetryPolicy policy = OutboxRelay.RetryPolicy.DEFAULT;
 

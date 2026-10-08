@@ -290,6 +290,45 @@ class ConsentDurabilityPostgresIntegrationTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void everyParkIsCountedOnceRelayParksAtOnceAndOperatorParksOnTheNextRun() {
+        consentManagement.createConsent(command("CUST-PARK-1", Set.of()));
+        consentManagement.createConsent(command("CUST-PARK-2", Set.of()));
+        KafkaTemplate<String, String> kafka = mock(KafkaTemplate.class);
+        when(kafka.send(any(ProducerRecord.class)))
+                .thenReturn(CompletableFuture.failedFuture(new org.apache.kafka.common.errors.RecordTooLargeException("big")))
+                .thenReturn(CompletableFuture.completedFuture((SendResult<String, String>) null));
+        io.micrometer.core.instrument.simple.SimpleMeterRegistry meters =
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        OutboxRelay relay = new OutboxRelay(outbox, kafka, transactions, Clock.systemUTC(), 10,
+                Duration.ofSeconds(1), Duration.ofDays(7), OutboxRelay.RetryPolicy.DEFAULT, meters);
+
+        assertThat(relay.relayOnce()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select park_counted from " + SCHEMA + "outbox_event where status = 'PARKED'",
+                Boolean.class)).as("counted when the relay parked it").isTrue();
+        assertThat(meters.get("outbox.parked.events").tag("exception", "RecordTooLargeException").counter().count()).isOne();
+
+        // Operator park and replay as scripts/ops/outbox-park.sh does them, outside the app.
+        insertOutbox("OPERATOR-1", "CONSENT-OP", "PENDING", null);
+        jdbc.update("update " + SCHEMA + "outbox_event set status = 'PARKED', parked_at = now(), park_counted = false, "
+                + "parked_reason = 'park by ops: INC-1' where correlation_id = 'OPERATOR-1'");
+        relay.relayOnce();
+        relay.relayOnce();
+        assertThat(meters.get("outbox.parked.events").tag("exception", "OperatorPark").counter().count())
+                .as("the operator park is counted once, not on every run").isOne();
+        assertThat(jdbc.queryForObject("select park_counted from " + SCHEMA + "outbox_event where correlation_id = 'OPERATOR-1'",
+                Boolean.class)).isTrue();
+
+        jdbc.update("update " + SCHEMA + "outbox_event set status = 'PENDING', parked_at = null, parked_reason = null, "
+                + "park_counted = false where correlation_id = 'OPERATOR-1'");
+        jdbc.update("update " + SCHEMA + "outbox_event set status = 'PARKED', parked_at = now(), "
+                + "parked_reason = 'park by ops: INC-2' where correlation_id = 'OPERATOR-1'");
+        relay.relayOnce();
+        assertThat(meters.get("outbox.parked.events").tag("exception", "OperatorPark").counter().count())
+                .as("a park after a replay is counted again").isEqualTo(2.0);
+    }
+
+    @Test
     void aParkedRowNeedsAReason() {
         assertThatThrownBy(() -> jdbc.update("insert into " + SCHEMA + "outbox_event (event_id, aggregate_type, aggregate_id, "
                         + "aggregate_version, event_type, topic, payload, correlation_id, occurred_at, status, parked_at) "
