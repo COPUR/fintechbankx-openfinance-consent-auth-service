@@ -104,6 +104,7 @@ Preconditions:
 - The four topics exist with 6 partitions, RF 3, `cleanup.policy=delete` and 90-day retention.
 - The Keycloak client exists.
 - The consumer groups `cg.<service>.consent-projection.v1` of `svc-of-personal-financial-data`, `svc-of-business-financial-data` and `svc-of-banking-metadata` are deployed, ready to read from the earliest offset.
+- Before step 6: the gateway routes to this service exist and the mesh admits them. Source of truth is the mesh contract in `fintechbankx-platform-mesh-security-service-mesh` PR #11, head `294256a`, `contracts/mesh-contract.yaml`: lines 138-142 (workload `consent-authorization-service`, `apiPrefix: [/open-finance/v1/consents, /oauth2, /api/v1/consents]`) and lines 491-525 (ingress-gateway edges: any method on `/open-finance/v1/consents` and `/open-finance/v1/consents/*`, `GET /oauth2/authorize`, `POST /oauth2/token`, `POST /api/v1/consents/{*}/authorize`, `PATCH /api/v1/consents/{*}/revoke`, `GET /api/v1/consents`). Step 6 does not start until that PR (or its successor with the same edges) is merged and applied. Verify with the route checks below against the staging gateway before the production cutover, and against the production gateway as the first action of step 6.
 
 | Step | Action | Rollback |
 |---|---|---|
@@ -112,10 +113,51 @@ Preconditions:
 | 3 | **Write freeze**: the monolith's consent write paths (create, authorize, revoke, `/oauth2/**`) and its expiry job are paused. Reads continue | Lift the freeze |
 | 4 | Run the final backfill. `reconcile.sh` must report no `fail` | Lift the freeze |
 | 5 | Enable the relay (`OUTBOX_RELAY_ENABLED=true` with the MSK CIDRs in `networkPolicy.dataSubnetCidrs`). Wait until `outbox.pending.events` is 0 and consumer lag is 0. The data services now project from `evt.of.consent.*.v1`; the events equal the monolith state | Relay off; events stay in `outbox_event`. Consumers ignore versions they already hold |
-| 6 | Flip the gateway flag: `/open-finance/v1/consents/**` and `/oauth2/**` go to this service, and first-party channels switch to `/api/v1/consents`. The monolith stays frozen for consent writes | **Before any write in the service**: flag off, lift the freeze. **After writes in the service**, flipping back would lose them, because there is no reverse sync. Fix forward, or freeze the service's writes and copy its changed consents back by hand (open item) |
+| 6 | Flip the gateway flag: `/open-finance/v1/consents/**` and `/oauth2/**` go to this service, and first-party channels switch to `/api/v1/consents`. Run the gateway route checks below at once; any `FAIL` means the first rollback case of this row. The monolith stays frozen for consent writes | **Before any write in the service**: flag off, lift the freeze. **After writes in the service**, flipping back would lose them, because there is no reverse sync. Fix forward, or freeze the service's writes and copy its changed consents back by hand (open item) |
 | 7 | Retire: after the latest `expires_at` of every consent the monolith created (at most 90 days for new ones), drop the monolith schema. Run `04_drop_stage.sql`, then drop `consent_backfill` and its secret | Restore from snapshot |
 
 Monolith codes expire within minutes (`authorization-code-ttl`), so step 4 normally finds none still usable.
+
+### Gateway route checks
+
+Each probe is unauthenticated and writes nothing. A pass means the gateway routed the request to this service, which answers with its own error: `401` with `WWW-Authenticate: DPoP ...` from the consent API, or `400` with an OAuth error from `/oauth2`. A gateway answer means a missing route or edge: `404` with an empty body (no route) or `403` with `RBAC: access denied` (no mesh edge).
+
+```bash
+GW='https://<api-gateway-host>'
+probe() {  # probe <method> <path> <expected status> <expected text in headers or body> [curl args]
+  local method=$1 path=$2 want=$3 text=$4; shift 4
+  local out; out="$(curl -sS -i -X "$method" "$GW$path" "$@")"
+  local got; got="$(printf '%s\n' "$out" | head -n 1 | awk '{print $2}')"
+  if [ "$got" = "$want" ] && printf '%s' "$out" | grep -qi -- "$text"; then echo "ok   $method $path"
+  else echo "FAIL $method $path: got $got"; printf '%s\n' "$out" | head -n 12; fi
+}
+# TPP consent API (/open-finance/v1/consents/**)
+probe POST  /open-finance/v1/consents                    401 'www-authenticate: DPoP' -H 'Content-Type: application/json' -d '{}'
+probe GET   /open-finance/v1/consents/route-check        401 'www-authenticate: DPoP'
+# PSU authorization flow; the values are deliberately invalid and are rejected before any lookup
+probe GET   '/oauth2/authorize?response_type=route-check&client_id=x&redirect_uri=x&scope=x&consent_id=x&code_challenge=x&code_challenge_method=S256' \
+            400 '"error":"unsupported_response_type"'
+probe POST  /oauth2/token                                400 '"error":"unsupported_grant_type"' \
+            -H 'Content-Type: application/x-www-form-urlencoded' \
+            --data 'grant_type=route-check&code=x&code_verifier=x&client_id=x&redirect_uri=x'
+# First-party channel actions
+probe POST  /api/v1/consents/route-check/authorize       401 'www-authenticate: DPoP' -H 'Content-Type: application/json' -d '{}'
+probe PATCH /api/v1/consents/route-check/revoke          401 'www-authenticate: DPoP' -H 'Content-Type: application/json' -d '{}'
+probe GET   /api/v1/consents                             401 'www-authenticate: DPoP'
+```
+
+Paths the gateway must not route here: each of these must get a gateway answer (`403` or `404`) and never the service's `WWW-Authenticate: DPoP` header or JSON body.
+
+```bash
+for req in "GET /api/v1/consents/route-check" "POST /oauth2/authorize" "GET /oauth2/token" "GET /internal/v1/business"; do
+  set -- $req
+  out="$(curl -sS -i -X "$1" "$GW$2")"
+  if printf '%s' "$out" | grep -qi 'www-authenticate: DPoP\|"code":\|"error":'; then echo "FAIL $req reached the service"
+  else echo "ok   $req stays at the gateway ($(printf '%s\n' "$out" | head -n 1))"; fi
+done
+```
+
+Any `FAIL` stops step 6: turn the flag off and lift the freeze (no write has reached the service yet), then fix the route or the mesh edge.
 
 ## 5. Topic retention and consent lifetime
 
