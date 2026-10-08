@@ -38,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * ConsentDurabilityPostgresIntegrationTest.
  */
 @ActiveProfiles("test")
-@SpringBootTest(properties = "openfinance.internal.security.jwt-hmac-secret=0123456789abcdef0123456789abcdef")
+@SpringBootTest(properties = "openfinance.internal.security.jwt-hmac-secret=0123456789abcdef0123456789abcdef") // gitleaks:allow (test-only HMAC fixture)
 class ConsentPersistenceH2IntegrationTest {
 
     @Autowired private ConsentManagementUseCase consents;

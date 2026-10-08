@@ -41,9 +41,21 @@ REVOKE ALL ON SCHEMA public FROM PUBLIC;
 
 Write `{"username":"consent_authorization_app","password":"<generated>"}` to `<env>/consent-authorization-service/db-app`. Flyway runs as this role at startup.
 
+The backfill never uses the runtime credential. Create a separate role for it and
+drop it after the cutover:
+
+```sql
+CREATE ROLE consent_backfill LOGIN PASSWORD '<generated>';
+GRANT CREATE ON DATABASE db_of_consent_authorization_<env> TO consent_backfill;   -- backfill_stage schema
+GRANT USAGE ON SCHEMA sc_of_consent_authorization TO consent_backfill;
+GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA sc_of_consent_authorization TO consent_backfill;
+```
+
+Its credential lives in `<env>/consent-authorization-service/db-backfill` (not synced to the pods). On the monolith side the export uses a read-only role.
+
 ## 3. Backfill and reconciliation
 
-`db/backfill/run-backfill.sh "<monolith conninfo>" "<consent service conninfo>"`
+`db/backfill/run-backfill.sh "<monolith conninfo, read-only role>" "<consent service conninfo, user consent_backfill>"`
 
 1. Exports the five tables in one `REPEATABLE READ READ ONLY` snapshot (codes and sessions only if unexpired).
 2. Stages them in `backfill_stage` and merges them (`02_transform_into_consent_service.sql`): consents UPSERT when the service row is older (lower version) or differs at the same version, never when the service is ahead; scopes insert-only; codes and sessions only move towards consumed or revoked; secrets UPSERT on newer `version_number`.

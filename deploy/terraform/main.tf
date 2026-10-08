@@ -47,6 +47,12 @@ resource "aws_kms_key" "database" {
   description             = "Encrypts ${local.database} storage, snapshots, logs and credentials"
   enable_key_rotation     = true
   deletion_window_in_days = 30
+
+  # Lets External Secrets Operator decrypt the Secrets Manager secrets below
+  # (provider default_tags do not add it).
+  tags = {
+    "fintechbankx.io/secrets" = "true"
+  }
 }
 
 resource "aws_kms_alias" "database" {
@@ -148,6 +154,8 @@ resource "aws_rds_cluster_instance" "database" {
 #                  client svc-of-consent-authorization (identity team)
 #   internal-auth  {"jwt_hmac_secret", "username", "password"} of the internal
 #                  JWT lifecycle endpoints (/internal/v1/**)
+#   db-backfill    {"username", "password"} of role consent_backfill, used only by
+#                  db/backfill/run-backfill.sh, never by the running service
 resource "aws_secretsmanager_secret" "app_database" {
   name                    = "${local.secret_prefix}/db-app"
   description             = "Application database credential for ${local.service_id}"
@@ -165,6 +173,13 @@ resource "aws_secretsmanager_secret" "oidc_client" {
 resource "aws_secretsmanager_secret" "internal_auth" {
   name                    = "${local.secret_prefix}/internal-auth"
   description             = "Internal JWT signing key and operator credential of ${local.service_id}"
+  kms_key_id              = aws_kms_key.database.arn
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret" "backfill_database" {
+  name                    = "${local.secret_prefix}/db-backfill"
+  description             = "Data-split backfill credential of ${local.service_id} (not mounted in pods)"
   kms_key_id              = aws_kms_key.database.arn
   recovery_window_in_days = 7
 }
@@ -199,24 +214,9 @@ resource "aws_iam_role" "workload" {
   assume_role_policy = data.aws_iam_policy_document.irsa_trust.json
 }
 
+# No secretsmanager:* or kms:Decrypt here: External Secrets Operator syncs the
+# Secrets Manager values into Kubernetes Secrets and the pod reads those.
 data "aws_iam_policy_document" "workload" {
-  statement {
-    sid     = "ReadOwnCredentials"
-    actions = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
-    resources = [
-      aws_secretsmanager_secret.app_database.arn,
-      aws_secretsmanager_secret.oidc_client.arn,
-      aws_secretsmanager_secret.internal_auth.arn,
-      module.service_base.secret_arn,
-    ]
-  }
-
-  statement {
-    sid       = "DecryptOwnCredentials"
-    actions   = ["kms:Decrypt"]
-    resources = [aws_kms_key.database.arn]
-  }
-
   statement {
     sid       = "ReadOwnParameters"
     actions   = ["ssm:GetParameter", "ssm:GetParametersByPath"]

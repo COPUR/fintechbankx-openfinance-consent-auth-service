@@ -19,6 +19,7 @@ output "secret_names" {
     db_app        = aws_secretsmanager_secret.app_database.name
     oidc_client   = aws_secretsmanager_secret.oidc_client.name
     internal_auth = aws_secretsmanager_secret.internal_auth.name
+    db_backfill   = aws_secretsmanager_secret.backfill_database.name
   }
 }
 
