@@ -1,5 +1,6 @@
 package com.enterprise.openfinance.consentauthorization.infrastructure.config;
 
+import com.enterprise.openfinance.consentauthorization.application.PkceTokenPolicy;
 import com.enterprise.openfinance.consentauthorization.infrastructure.security.SoftHsmProperties;
 import com.enterprise.openfinance.consentauthorization.jwtlifecycle.infrastructure.config.InternalSecurityProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -16,6 +17,12 @@ public class ConsentConfiguration {
     @Bean
     public Clock consentClock() {
         return Clock.systemUTC();
+    }
+
+    @Bean
+    public PkceTokenPolicy pkceTokenPolicy(OAuth2PkceProperties properties) {
+        return new PkceTokenPolicy(
+                properties.getAuthorizationCodeTtl(), properties.getAccessTokenTtl(), properties.getRefreshTokenTtl());
     }
 
     @Bean

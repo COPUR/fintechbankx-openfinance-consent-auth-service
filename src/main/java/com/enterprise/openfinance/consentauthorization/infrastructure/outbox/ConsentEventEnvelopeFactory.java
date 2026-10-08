@@ -1,0 +1,90 @@
+package com.enterprise.openfinance.consentauthorization.infrastructure.outbox;
+
+import com.enterprise.openfinance.consentauthorization.domain.event.ConsentEventType;
+import com.enterprise.openfinance.consentauthorization.domain.event.ConsentLifecycleEvent;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Maps a consent fact to the public envelope of api/asyncapi/svc-of-consent-authorization.yaml:
+ * topic evt.of.consent.&lt;event&gt;.v1, eventType OpenFinance.Consent.&lt;Event&gt;.v1,
+ * key = consentId. Ids and facts only; the revocation reason text is never published.
+ */
+public class ConsentEventEnvelopeFactory {
+
+    public static final String PRODUCER = "svc-of-consent-authorization";
+    public static final String AGGREGATE_TYPE = "Consent";
+    public static final String TOPIC_PREFIX = "evt.of.consent.";
+
+    private final ObjectMapper objectMapper;
+
+    public ConsentEventEnvelopeFactory(ObjectMapper objectMapper) {
+        this.objectMapper = objectMapper;
+    }
+
+    public OutboxEventJpaEntity toOutboxRow(ConsentLifecycleEvent event, String correlationId, String causationId) {
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("eventId", event.eventId().toString());
+        envelope.put("eventType", eventType(event.eventType()));
+        envelope.put("occurredAt", event.occurredAt().toString());
+        envelope.put("aggregateId", event.consentId());
+        envelope.put("aggregateVersion", event.aggregateVersion());
+        envelope.put("correlationId", correlationId);
+        envelope.put("causationId", causationId);
+        envelope.put("producer", PRODUCER);
+        envelope.put("data", data(event));
+
+        return new OutboxEventJpaEntity(
+                event.eventId(),
+                AGGREGATE_TYPE,
+                event.consentId(),
+                event.aggregateVersion(),
+                eventType(event.eventType()),
+                topic(event.eventType()),
+                toJson(envelope),
+                correlationId,
+                event.occurredAt());
+    }
+
+    public static String topic(ConsentEventType type) {
+        return TOPIC_PREFIX + type.name().toLowerCase(Locale.ROOT) + ".v1";
+    }
+
+    public static String eventType(ConsentEventType type) {
+        String lower = type.name().toLowerCase(Locale.ROOT);
+        return "OpenFinance.Consent." + Character.toUpperCase(lower.charAt(0)) + lower.substring(1) + ".v1";
+    }
+
+    private static Map<String, Object> data(ConsentLifecycleEvent event) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("consentId", event.consentId());
+        data.put("participantId", event.participantId());
+        data.put("customerId", event.customerId());
+        data.put("scopes", event.scopes());
+        data.put("accountIds", event.accountIds());
+        data.put("purpose", event.purpose());
+        data.put("status", event.status().name());
+        data.put("expiresAt", iso(event.expiresAt()));
+        data.put("createdAt", iso(event.createdAt()));
+        data.put("authorizedAt", iso(event.authorizedAt()));
+        data.put("revokedAt", iso(event.revokedAt()));
+        return data;
+    }
+
+    private static String iso(Instant instant) {
+        return instant == null ? null : instant.toString();
+    }
+
+    private String toJson(Map<String, Object> envelope) {
+        try {
+            return objectMapper.writeValueAsString(envelope);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Cannot serialise consent event envelope", e);
+        }
+    }
+}

@@ -1,32 +1,146 @@
+# svc-of-consent-authorization runtime configuration.
+# Every environment-specific value comes from the environment (Helm ConfigMap,
+# Kubernetes Secret synced from AWS Secrets Manager); nothing secret is here.
 spring:
+  application:
+    name: consent-authorization-service
+  threads:
+    virtual:
+      enabled: true
+  lifecycle:
+    timeout-per-shutdown-phase: 25s
   datasource:
-    url: ${OPENFINANCE_CA_DATASOURCE_URL:jdbc:h2:mem:consentauth;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE}
-    driver-class-name: ${OPENFINANCE_CA_DATASOURCE_DRIVER:org.h2.Driver}
-    username: ${OPENFINANCE_CA_DATASOURCE_USERNAME:sa}
-    password: ${OPENFINANCE_CA_DATASOURCE_PASSWORD:}
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/db_of_consent_authorization_local}
+    username: ${DB_USERNAME:consent_authorization_app}
+    # The credential is bound from SPRING_DATASOURCE_PASSWORD (Kubernetes Secret
+    # synced from AWS Secrets Manager); it is never written in this file.
+    hikari:
+      schema: sc_of_consent_authorization
+      maximum-pool-size: ${DB_POOL_MAX:10}
+      minimum-idle: ${DB_POOL_MIN_IDLE:2}
+      connection-timeout: 3000
+      max-lifetime: 1200000
   jpa:
-    hibernate:
-      ddl-auto: ${OPENFINANCE_CA_JPA_DDL_AUTO:update}
     open-in-view: false
+    hibernate:
+      ddl-auto: validate
     properties:
       hibernate:
-        format_sql: false
+        default_schema: sc_of_consent_authorization
+        jdbc:
+          time_zone: UTC
+          batch_size: 50
+        order_inserts: true
+        order_updates: true
+  flyway:
+    schemas: sc_of_consent_authorization
+    default-schema: sc_of_consent_authorization
+    create-schemas: true
+    locations: classpath:db/migration
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    security:
+      protocol: ${KAFKA_SECURITY_PROTOCOL:PLAINTEXT}
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        # Kafka requires delivery.timeout.ms >= linger.ms + request.timeout.ms.
+        request.timeout.ms: 20000
+        delivery.timeout.ms: 30000
+        compression.type: lz4
+        linger.ms: 5
+    # Authentication per runtime lives in application-kafka-msk.yml (AWS, IAM) and
+    # application-kafka-strimzi.yml (in-cluster, mTLS), selected by SPRING_PROFILES_ACTIVE.
+    client-id: svc-of-consent-authorization
+    admin:
+      # Topics exist only through the platform topic catalog.
+      auto-create: false
+
+server:
+  port: 8080
+  shutdown: graceful
+  forward-headers-strategy: framework
+
+management:
+  server:
+    port: 8081
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+        liveness:
+          include: livenessState
+  metrics:
+    tags:
+      service: svc-of-consent-authorization
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+  observations:
+    key-values:
+      service: svc-of-consent-authorization
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:0.1}
+  otlp:
+    tracing:
+      endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
 
 openfinance:
+  consent:
+    persistence:
+      mode: database
+  outbox:
+    enabled: true
+    retention: P7D
+    relay:
+      enabled: ${OUTBOX_RELAY_ENABLED:true}
+      interval: PT1S
+      batch-size: 100
+      # Longer than delivery.timeout.ms so a send fails on Kafka's own timeout first.
+      send-timeout: PT35S
   security:
+    oidc:
+      # Keycloak realm fintechbankx. Tokens must name this service in aud.
+      issuer-uri: ${OIDC_ISSUER_URI:http://localhost:8180/realms/fintechbankx}
+      jwk-set-uri: ${OIDC_JWK_SET_URI:http://localhost:8180/realms/fintechbankx/protocol/openid-connect/certs}
+      audience: ${OIDC_AUDIENCE:svc-of-consent-authorization}
+      psu-id-claim: ${OIDC_PSU_ID_CLAIM:customer_id}
+    dpop:
+      # RFC 9449 proof required from TPP clients; internal service callers (realm role
+      # "service") and first-party channels are exempt per the platform contract.
+      enabled: true
+      proof-max-age: PT60S
+      clock-skew: PT5S
+      replay-store: ${DPOP_REPLAY_STORE:database}
+      exempt-roles: service
+      exempt-clients: fintechbankx-web,fintechbankx-mobile
     oauth2:
       authorization-code-ttl: ${OPENFINANCE_CA_AUTH_CODE_TTL:PT5M}
       access-token-ttl: ${OPENFINANCE_CA_ACCESS_TOKEN_TTL:PT15M}
       refresh-token-ttl: ${OPENFINANCE_CA_REFRESH_TOKEN_TTL:PT12H}
     softhsm:
-      enabled: ${OPENFINANCE_CA_SOFTHSM_ENABLED:true}
+      enabled: ${OPENFINANCE_CA_SOFTHSM_ENABLED:false}
       fallback-to-jdk: ${OPENFINANCE_CA_SOFTHSM_FALLBACK_TO_JDK:true}
       library-path: ${OPENFINANCE_CA_SOFTHSM_LIBRARY_PATH:/opt/softhsm2-devel/lib/softhsm/libsofthsm2.so}
       token-label: ${OPENFINANCE_CA_SOFTHSM_TOKEN_LABEL:first token}
       slot-list-index: ${OPENFINANCE_CA_SOFTHSM_SLOT_LIST_INDEX:0}
   internal:
+    tokens:
+      storage: database
     secrets:
-      storage: ${OPENFINANCE_INTERNAL_SECRETS_STORAGE:database}
+      storage: database
     security:
       issuer: ${OPENFINANCE_INTERNAL_ISSUER:openfinance-internal-auth}
       audience: ${OPENFINANCE_INTERNAL_AUDIENCE:openfinance-internal-clients}
@@ -38,3 +152,7 @@ openfinance:
       max-failed-attempts: ${OPENFINANCE_INTERNAL_MAX_FAILED_ATTEMPTS:5}
       failed-attempt-window: ${OPENFINANCE_INTERNAL_FAILED_ATTEMPT_WINDOW:PT15M}
       lock-duration: ${OPENFINANCE_INTERNAL_LOCK_DURATION:PT15M}
+
+logging:
+  pattern:
+    level: "%5p [${spring.application.name},%X{traceId:-},%X{spanId:-},%X{correlationId:-}]"

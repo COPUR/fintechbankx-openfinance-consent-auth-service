@@ -1,6 +1,6 @@
 package com.enterprise.openfinance.consentauthorization.jwtlifecycle.infrastructure.security;
 
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.application.LoginAttemptGuard;
+import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.port.out.LoginAttemptGuard;
 import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.exception.InternalAuthenticationException;
 import com.enterprise.openfinance.consentauthorization.jwtlifecycle.infrastructure.config.InternalSecurityProperties;
 import org.springframework.stereotype.Component;

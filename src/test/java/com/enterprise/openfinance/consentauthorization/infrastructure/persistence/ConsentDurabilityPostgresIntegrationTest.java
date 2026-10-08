@@ -1,0 +1,283 @@
+package com.enterprise.openfinance.consentauthorization.infrastructure.persistence;
+
+import com.enterprise.openfinance.consentauthorization.PostgresTestDatabase;
+import com.enterprise.openfinance.consentauthorization.domain.command.AuthorizeWithPkceCommand;
+import com.enterprise.openfinance.consentauthorization.domain.command.CreateConsentCommand;
+import com.enterprise.openfinance.consentauthorization.domain.command.ExchangeAuthorizationCodeCommand;
+import com.enterprise.openfinance.consentauthorization.domain.event.ConsentEventType;
+import com.enterprise.openfinance.consentauthorization.domain.event.ConsentLifecycleEvent;
+import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
+import com.enterprise.openfinance.consentauthorization.domain.model.ConsentStatus;
+import com.enterprise.openfinance.consentauthorization.domain.port.in.ConsentManagementUseCase;
+import com.enterprise.openfinance.consentauthorization.domain.port.in.PkceAuthorizationUseCase;
+import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentEventPort;
+import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentStore;
+import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.OutboxRelay;
+import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.SpringDataOutboxRepository;
+import com.enterprise.openfinance.consentauthorization.domain.exception.OAuthProtocolException;
+import com.enterprise.openfinance.consentauthorization.infrastructure.security.DpopReplayStore;
+import com.enterprise.openfinance.consentauthorization.infrastructure.security.DpopTestSupport;
+import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.model.InternalTokenSession;
+import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.port.out.InternalTokenSessionPort;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.SendResult;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+import static com.enterprise.openfinance.consentauthorization.infrastructure.security.DpopTestSupport.bearer;
+import static com.enterprise.openfinance.consentauthorization.infrastructure.security.DpopTestSupport.dpop;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * The whole service on PostgreSQL: Flyway builds sc_of_consent_authorization,
+ * Hibernate validates every mapping, consent changes and their outbox rows commit
+ * atomically, the relay's native queries run, and a PKCE code is single-use under
+ * concurrency. Skipped without TEST_DB_URL.
+ */
+@Tag("integration")
+@SpringBootTest(properties = {
+        "openfinance.outbox.relay.enabled=false",
+        "openfinance.security.dpop.replay-store=database",
+        "openfinance.internal.security.jwt-hmac-secret=0123456789abcdef0123456789abcdef"
+})
+@AutoConfigureMockMvc
+@Import(DpopTestSupport.TestTokens.class)
+class ConsentDurabilityPostgresIntegrationTest {
+
+    private static final String SCHEMA = "sc_of_consent_authorization.";
+
+    @BeforeAll
+    static void requireDatabase() {
+        PostgresTestDatabase.assumeAvailable();
+    }
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) {
+        PostgresTestDatabase.register(registry);
+    }
+
+    @Autowired private ConsentManagementUseCase consentManagement;
+    @Autowired private PkceAuthorizationUseCase pkceAuthorization;
+    @Autowired private ConsentStore consentStore;
+    @Autowired private ConsentEventPort consentEventPort;
+    @Autowired private InternalTokenSessionPort tokenSessionPort;
+    @Autowired private SpringDataOutboxRepository outbox;
+    @Autowired private DpopReplayStore dpopReplayStore;
+    @Autowired private PlatformTransactionManager transactionManager;
+    @Autowired private JdbcTemplate jdbc;
+    @Autowired private MockMvc mvc;
+
+    private TransactionTemplate transactions;
+
+    @BeforeEach
+    void cleanDatabase() {
+        transactions = new TransactionTemplate(transactionManager);
+        jdbc.execute("TRUNCATE TABLE " + SCHEMA + "outbox_event, " + SCHEMA + "authorization_code_grants, "
+                + SCHEMA + "consent_scopes, " + SCHEMA + "consent_accounts, " + SCHEMA + "consents, "
+                + SCHEMA + "internal_token_sessions, " + SCHEMA + "internal_system_secrets, "
+                + SCHEMA + "dpop_proof_jti CASCADE");
+    }
+
+    @Test
+    void commitsConsentAndOutboxAtomicallyAndRollsBothBackOnFailure() {
+        Consent committed = consentManagement.createConsent(command("CUST-ATOMIC", Set.of("ACC-1", "ACC-2")));
+
+        assertThat(count("consents")).isOne();
+        assertThat(count("consent_accounts")).isEqualTo(2);
+        Map<String, Object> row = jdbc.queryForMap(
+                "select topic, aggregate_version, payload->>'eventType' as event_type, payload->'data'->'accountIds' as accounts "
+                        + "from " + SCHEMA + "outbox_event where aggregate_id = ?", committed.getConsentId());
+        assertThat(row.get("topic")).isEqualTo("evt.of.consent.created.v1");
+        assertThat(row.get("event_type")).isEqualTo("OpenFinance.Consent.Created.v1");
+        assertThat(((Number) row.get("aggregate_version")).longValue()).isZero();
+        assertThat(String.valueOf(row.get("accounts"))).isEqualTo("[\"ACC-1\", \"ACC-2\"]");
+
+        assertThatThrownBy(() -> transactions.executeWithoutResult(status -> {
+            Consent rolledBack = consentStore.save(Consent.create(command("CUST-ROLLBACK", Set.of()), Clock.systemUTC()));
+            consentEventPort.publish(ConsentLifecycleEvent.from(rolledBack, ConsentEventType.CREATED, rolledBack.getCreatedAt()));
+            throw new IllegalStateException("force transaction rollback");
+        })).isInstanceOf(IllegalStateException.class);
+
+        assertThat(count("consents")).isOne();
+        assertThat(count("outbox_event")).isOne();
+    }
+
+    @Test
+    void aggregateVersionFollowsTheRowVersionAcrossTheLifecycleOverHttp() throws Exception {
+        String body = mvc.perform(post("/open-finance/v1/consents").with(dpop("tpp.TPP-PG"))
+                        .header("X-FAPI-Interaction-ID", "corr-pg-1")
+                        .contentType("application/json")
+                        .content("""
+                                {"customerId":"CUST-PG","participantId":"TPP-PG","scopes":["ReadAccounts"],
+                                 "purpose":"PFM","expiresAt":"%s"}""".formatted(Instant.now().plus(1, ChronoUnit.DAYS))))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        String consentId = body.replaceAll(".*\"consentId\":\"([^\"]+)\".*", "$1");
+
+        mvc.perform(post("/open-finance/v1/consents/{id}/authorize", consentId).with(bearer("psu.CUST-PG")))
+                .andExpect(status().isOk());
+        mvc.perform(post("/open-finance/v1/consents/{id}/authorize", consentId).with(bearer("psu.CUST-PG")))
+                .andExpect(status().isOk());
+        mvc.perform(patch("/open-finance/v1/consents/{id}/revoke", consentId).with(dpop("tpp.TPP-PG"))
+                        .contentType("application/json").content("{\"reason\":\"customer request\"}"))
+                .andExpect(status().isOk());
+
+        List<String> versions = jdbc.queryForList(
+                "select topic || '@' || aggregate_version from " + SCHEMA + "outbox_event where aggregate_id = ? order by created_seq",
+                String.class, consentId);
+        assertThat(versions).containsExactly(
+                "evt.of.consent.created.v1@0", "evt.of.consent.authorized.v1@1", "evt.of.consent.revoked.v1@2");
+        assertThat(jdbc.queryForObject("select version from " + SCHEMA + "consents where consent_id = ?", Long.class, consentId))
+                .isEqualTo(2L);
+        assertThat(jdbc.queryForObject("select correlation_id from " + SCHEMA + "outbox_event where topic = 'evt.of.consent.created.v1'",
+                String.class)).isEqualTo("corr-pg-1");
+        assertThat(jdbc.queryForObject("select count(*) from " + SCHEMA + "outbox_event where payload::text like '%customer request%'",
+                Long.class)).isZero();
+        assertThat(count("dpop_proof_jti")).isEqualTo(2);
+    }
+
+    @Test
+    void rejectsAWriteFromAStaleCopyOfTheConsent() {
+        Consent created = consentManagement.createConsent(command("CUST-STALE", Set.of()));
+        Consent staleCopy = consentStore.findById(created.getConsentId()).orElseThrow();
+        consentManagement.authorizeConsent(created.getConsentId());
+
+        staleCopy.revoke("late writer", Instant.now());
+        assertThatThrownBy(() -> transactions.executeWithoutResult(status -> consentStore.save(staleCopy)))
+                .isInstanceOf(OptimisticLockingFailureException.class);
+        assertThat(consentStore.findById(created.getConsentId()).orElseThrow().getStatus()).isEqualTo(ConsentStatus.AUTHORIZED);
+    }
+
+    @Test
+    void relayPublishesCommittedRowsInOrderUsingTheAdvisoryLock() {
+        consentManagement.createConsent(command("CUST-RELAY-1", Set.of()));
+        consentManagement.createConsent(command("CUST-RELAY-2", Set.of()));
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, String> kafka = mock(KafkaTemplate.class);
+        when(kafka.send(any(ProducerRecord.class)))
+                .thenReturn(CompletableFuture.completedFuture((SendResult<String, String>) null));
+        OutboxRelay relay = new OutboxRelay(outbox, kafka, transactions, Clock.systemUTC(), 10,
+                Duration.ofSeconds(1), Duration.ofDays(7));
+
+        assertThat(relay.relayOnce()).isEqualTo(2);
+        assertThat(relay.relayOnce()).isZero();
+        assertThat(outbox.countByPublishedAtIsNull()).isZero();
+        assertThat(relay.purgePublished()).isZero();
+    }
+
+    @Test
+    void reloadsConsentAndTokenSessionFromPostgres() {
+        Consent created = consentManagement.createConsent(command("CUST-DURABLE", Set.of()));
+        consentManagement.authorizeConsent(created.getConsentId());
+
+        Consent reloaded = consentStore.findById(created.getConsentId()).orElseThrow();
+        assertThat(reloaded.getStatus()).isEqualTo(ConsentStatus.AUTHORIZED);
+        assertThat(reloaded.getScopes()).containsExactlyInAnyOrder("READACCOUNTS", "READBALANCES");
+        assertThat(count("outbox_event")).isEqualTo(2);
+
+        Instant issuedAt = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        InternalTokenSession session = InternalTokenSession.active(
+                "jti-durable", "service-account", issuedAt, issuedAt.plus(15, ChronoUnit.MINUTES));
+        transactions.executeWithoutResult(status -> tokenSessionPort.save(session));
+
+        assertThat(tokenSessionPort.isActive("jti-durable", issuedAt.plusSeconds(1))).isTrue();
+        transactions.executeWithoutResult(status -> tokenSessionPort.deactivate("jti-durable", issuedAt.plusSeconds(2)));
+        assertThat(tokenSessionPort.isActive("jti-durable", issuedAt.plusSeconds(3))).isFalse();
+        transactions.executeWithoutResult(status -> tokenSessionPort.deactivateAllForSubject("service-account", issuedAt));
+    }
+
+    @Test
+    void dpopReplayStoreIsSharedThroughTheDatabase() {
+        Instant expiry = Instant.now().plusSeconds(60);
+        assertThat(dpopReplayStore.markUsed("hash-1", expiry)).isTrue();
+        assertThat(dpopReplayStore.markUsed("hash-1", expiry)).isFalse();
+        dpopReplayStore.markUsed("hash-old", Instant.now().minusSeconds(1));
+        assertThat(dpopReplayStore.purgeExpired(Instant.now())).isEqualTo(1);
+    }
+
+    @Test
+    void allowsExactlyOneConcurrentAuthorizationCodeExchange() throws Exception {
+        String verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        Consent consent = consentManagement.createConsent(command("CUST-CONCURRENT", Set.of()));
+        consentManagement.authorizeConsent(consent.getConsentId());
+        String code = pkceAuthorization.authorize(new AuthorizeWithPkceCommand(
+                "code", "TPP-REGULATED", "https://tpp.example/callback", "ReadAccounts ReadBalances",
+                "state-1", consent.getConsentId(), challenge(verifier), "S256")).code();
+
+        ExchangeAuthorizationCodeCommand exchange = new ExchangeAuthorizationCodeCommand(
+                "authorization_code", code, verifier, "TPP-REGULATED", "https://tpp.example/callback");
+        CyclicBarrier startTogether = new CyclicBarrier(2);
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Boolean> first = executor.submit(() -> exchange(startTogether, exchange));
+            Future<Boolean> second = executor.submit(() -> exchange(startTogether, exchange));
+
+            assertThat(List.of(first.get(), second.get())).containsExactlyInAnyOrder(true, false);
+        }
+
+        assertThat(jdbc.queryForObject("select consumed from " + SCHEMA + "authorization_code_grants where code = ?",
+                Boolean.class, code)).isTrue();
+    }
+
+    private boolean exchange(CyclicBarrier barrier, ExchangeAuthorizationCodeCommand command) throws Exception {
+        barrier.await();
+        try {
+            pkceAuthorization.exchange(command);
+            return true;
+        } catch (OAuthProtocolException exception) {
+            assertThat(exception.getMessage()).contains("already been consumed");
+            return false;
+        }
+    }
+
+    private static CreateConsentCommand command(String customerId, Set<String> accountIds) {
+        return new CreateConsentCommand(customerId, "TPP-REGULATED", Set.of("ReadAccounts", "ReadBalances"), accountIds,
+                "Regulated account access", Instant.now().plus(1, ChronoUnit.HOURS));
+    }
+
+    private static String challenge(String verifier) throws Exception {
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII));
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+    }
+
+    private long count(String table) {
+        Long count = jdbc.queryForObject("select count(*) from " + SCHEMA + table, Long.class);
+        return count == null ? 0 : count;
+    }
+}

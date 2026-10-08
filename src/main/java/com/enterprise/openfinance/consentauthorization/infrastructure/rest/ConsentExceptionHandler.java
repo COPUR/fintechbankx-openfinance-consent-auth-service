@@ -1,11 +1,14 @@
 package com.enterprise.openfinance.consentauthorization.infrastructure.rest;
 
+import com.enterprise.openfinance.consentauthorization.domain.exception.OAuthProtocolException;
 import com.enterprise.openfinance.consentauthorization.infrastructure.rest.dto.ErrorResponse;
 import com.enterprise.openfinance.consentauthorization.infrastructure.rest.dto.OAuthErrorResponse;
 import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.exception.InternalAuthenticationException;
 import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.exception.InternalTokenUnauthorizedException;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -27,9 +30,31 @@ public class ConsentExceptionHandler {
                 .body(ErrorResponse.of("CONFLICT", exception.getMessage(), interactionId(request)));
     }
 
-    @ExceptionHandler(OAuthException.class)
-    public ResponseEntity<OAuthErrorResponse> handleOAuthException(OAuthException exception) {
-        return ResponseEntity.status(exception.getStatus())
+    @ExceptionHandler(ConsentAccessDeniedException.class)
+    public ResponseEntity<ErrorResponse> handleForbidden(ConsentAccessDeniedException exception,
+                                                         HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(ErrorResponse.of("FORBIDDEN", exception.getMessage(), interactionId(request)));
+    }
+
+    @ExceptionHandler(AuthenticationException.class)
+    public ResponseEntity<ErrorResponse> handleUnauthenticated(AuthenticationException exception,
+                                                               HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                .body(ErrorResponse.of("UNAUTHORIZED", exception.getMessage(), interactionId(request)));
+    }
+
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    public ResponseEntity<ErrorResponse> handleConcurrentUpdate(OptimisticLockingFailureException exception,
+                                                                HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(ErrorResponse.of("CONCURRENT_UPDATE", "consent was changed concurrently; retry", interactionId(request)));
+    }
+
+    @ExceptionHandler(OAuthProtocolException.class)
+    public ResponseEntity<OAuthErrorResponse> handleOAuthException(OAuthProtocolException exception) {
+        HttpStatus status = "access_denied".equals(exception.getError()) ? HttpStatus.FORBIDDEN : HttpStatus.BAD_REQUEST;
+        return ResponseEntity.status(status)
                 .body(OAuthErrorResponse.of(exception.getError(), exception.getMessage()));
     }
 

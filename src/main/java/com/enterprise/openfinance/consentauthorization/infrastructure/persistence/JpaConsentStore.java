@@ -1,0 +1,56 @@
+package com.enterprise.openfinance.consentauthorization.infrastructure.persistence;
+
+import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
+import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentStore;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.stereotype.Repository;
+
+import java.util.List;
+import java.util.Optional;
+
+@Repository
+@ConditionalOnProperty(
+        prefix = "openfinance.consent.persistence",
+        name = "mode",
+        havingValue = "database",
+        matchIfMissing = true)
+public class JpaConsentStore implements ConsentStore {
+
+    private final ConsentJpaRepository repository;
+
+    public JpaConsentStore(ConsentJpaRepository repository) {
+        this.repository = repository;
+    }
+
+    /**
+     * Saves and flushes, so the returned consent carries the version the row has
+     * after this change (the event's aggregateVersion). A consent loaded at an
+     * older version than the row is rejected instead of overwriting newer state.
+     */
+    @Override
+    public Consent save(Consent consent) {
+        ConsentJpaEntity entity = repository.findById(consent.getConsentId())
+                .map(existing -> {
+                    if (existing.getVersion() != consent.getVersion()) {
+                        throw new ObjectOptimisticLockingFailureException(ConsentJpaEntity.class, consent.getConsentId());
+                    }
+                    existing.merge(consent);
+                    return existing;
+                })
+                .orElseGet(() -> ConsentJpaEntity.fromDomain(consent));
+        return repository.saveAndFlush(entity).toDomain();
+    }
+
+    @Override
+    public Optional<Consent> findById(String consentId) {
+        return repository.findById(consentId).map(ConsentJpaEntity::toDomain);
+    }
+
+    @Override
+    public List<Consent> findByCustomerId(String customerId) {
+        return repository.findByCustomerIdOrderByCreatedAtDesc(customerId).stream()
+                .map(ConsentJpaEntity::toDomain)
+                .toList();
+    }
+}
