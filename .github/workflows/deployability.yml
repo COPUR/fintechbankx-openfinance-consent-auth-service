@@ -39,6 +39,8 @@ jobs:
         run: |
           chart=deploy/helm/consent-authorization-service
           args="--set image.repository=ci/consent-authorization-service --set image.tag=${{ github.sha }} --set environment=dev"
+          if helm template ci "$chart" $args > /dev/null 2>&1; then echo "render must fail without DPOP_PUBLIC_BASE_URL"; exit 1; fi
+          args="$args --set config.DPOP_PUBLIC_BASE_URL=https://api.ci.example"
           helm lint "$chart" $args
           helm template ci "$chart" $args > /dev/null
           helm template ci "$chart" -f "$chart/values-dev.yaml" $args > /dev/null

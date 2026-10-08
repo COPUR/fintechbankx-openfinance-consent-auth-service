@@ -1,3 +1,4 @@
+{{- $_ := required "config.DPOP_PUBLIC_BASE_URL is required (public gateway origin TPPs sign in DPoP htu)" .Values.config.DPOP_PUBLIC_BASE_URL }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
