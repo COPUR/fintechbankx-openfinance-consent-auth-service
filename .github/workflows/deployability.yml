@@ -41,6 +41,7 @@ jobs:
           args="--set image.repository=ci/consent-authorization-service --set image.tag=${{ github.sha }} --set environment=dev"
           if helm template ci "$chart" $args > /dev/null 2>&1; then echo "render must fail without DPOP_PUBLIC_BASE_URL"; exit 1; fi
           args="$args --set config.DPOP_PUBLIC_BASE_URL=https://api.ci.example"
+          args="$args --set config.DB_URL=jdbc:postgresql://ci:5432/db_of_consent_authorization_ci?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
           # The NetworkPolicy (on by default) needs the VPC data subnet CIDRs (Aurora 5432,
           # MSK 9098): an empty list or a /0 entry must fail the render.
           if helm template ci "$chart" $args > /dev/null 2>&1; then echo "render must fail without networkPolicy.dataSubnetCidrs"; exit 1; fi
@@ -51,6 +52,7 @@ jobs:
           done
           helm template ci "$chart" $args --set networkPolicy.enabled=false > /dev/null
           args="$args --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
+          if helm template ci "$chart" $args --set config.DB_URL= > /dev/null 2>&1; then echo "render must fail without DB_URL"; exit 1; fi
           helm lint "$chart" $args
           helm template ci "$chart" $args > /dev/null
           helm template ci "$chart" -f "$chart/values-dev.yaml" $args > /dev/null
@@ -58,7 +60,8 @@ jobs:
       - name: Mesh rules from the platform contract
         run: |
           chart=deploy/helm/consent-authorization-service
-          out="$(helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.tag=t \
+          db="--set config.DB_URL=jdbc:postgresql://ci:5432/db_of_consent_authorization_ci?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
+          out="$(helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.tag=t $db \
             --set "networkPolicy.dataSubnetCidrs={10.20.0.0/24}")"
           if echo "$out" | grep -qE 'kind: (PeerAuthentication|DestinationRule)|excludeInboundPorts|excludeOutboundPorts'; then
             echo "chart must not ship PeerAuthentication/DestinationRule or port exclusions with the MSK profile"
@@ -69,7 +72,7 @@ jobs:
           # includes it; the Flyway Job pod carries name=<service account> (the mesh grants
           # Aurora egress on it) and component=db-migration, so nothing selects it.
           np="--set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
-          base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t $np"
+          base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t $np $db"
           block() { awk -v start="$1" -v ind="$2" '$0 ~ "^"start"$" {f=1; next} f && $0 !~ "^"ind {f=0} f'; }
           for t in "service.yaml|  selector:|    " "deployment.yaml|    matchLabels:|      " \
                    "pdb.yaml|    matchLabels:|      " "networkpolicy.yaml|    matchLabels:|      "; do
@@ -94,6 +97,42 @@ jobs:
             echo "metrics common tag app must equal the service account ($sa)"
             exit 1
           fi
+      - name: Chart refuses JDBC URLs that do not verify the server certificate
+        run: |
+          # deploy/terraform output jdbc_url: TLS verified against the platform RDS CA bundle.
+          chart=deploy/helm/consent-authorization-service
+          base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
+          for url in 'jdbc:postgresql://ci:5432/x?sslmode=require' \
+                     'jdbc:postgresql://ci:5432/x?sslmode=verify-full' \
+                     'jdbc:postgresql://ci:5432/x?sslmode=verify-ca&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem' \
+                     'jdbc:postgresql://ci:5432/x?sslmode=verify-full&sslrootcert=/tmp/global-bundle.pem'; do
+            if helm template ci "$chart" $base --set "config.DB_URL=$url" > /dev/null 2> tls.err; then
+              echo "chart rendered with config.DB_URL=$url"
+              exit 1
+            fi
+            grep -q "sslmode=verify-full" tls.err
+          done
+      - name: Migration Job and service container mount the platform RDS CA bundle
+        run: |
+          # ConfigMap rds-ca-bundle, key global-bundle.pem, published by trust-manager (platform
+          # contract); same shape as the shared chart.
+          chart=deploy/helm/consent-authorization-service
+          helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.tag=t \
+            --set "networkPolicy.dataSubnetCidrs={10.20.0.0/24}" \
+            --set "config.DB_URL=jdbc:postgresql://ci:5432/db_of_consent_authorization_ci?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem" > rendered.yaml
+          python3 - rendered.yaml <<'PY'
+          import sys
+          docs = open(sys.argv[1]).read().split("\n---")
+          mount = "- name: rds-ca-bundle\n              mountPath: /etc/fintechbankx/rds-ca\n              readOnly: true"
+          volume = ("- name: rds-ca-bundle\n          configMap:\n            name: rds-ca-bundle\n"
+                    "            items:\n              - key: global-bundle.pem\n                path: global-bundle.pem")
+          for kind in ("Deployment", "Job"):
+              pod = next(d for d in docs if f"\nkind: {kind}\n" in "\n" + d)
+              containers, volumes = pod.split("      volumes:\n", 1)
+              assert mount in containers, f"{kind} container does not mount rds-ca-bundle read-only at /etc/fintechbankx/rds-ca"
+              assert volume in volumes, f"{kind} volume rds-ca-bundle must project key global-bundle.pem of ConfigMap rds-ca-bundle"
+          print("rds-ca-bundle mounted in the migration Job and the service container")
+          PY
 
   terraform:
     name: deploy/terraform
@@ -109,6 +148,12 @@ jobs:
       - run: terraform fmt -check -recursive
       - run: terraform init -backend=false -input=false
       - run: terraform validate
+      - name: JDBC output verifies the server certificate against the mounted RDS CA bundle
+        run: |
+          if grep -n "sslmode=require" outputs.tf; then
+            echo "JDBC outputs must use sslmode=verify-full, not sslmode=require"; exit 1
+          fi
+          test "$(grep -c 'sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"' outputs.tf)" -eq 1
 
   data-split:
     name: deploy/data-split-rehearsal
