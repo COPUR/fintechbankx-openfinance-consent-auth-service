@@ -1,95 +1,166 @@
 # RUNBOOK-EXTRACT-of-consent_authorization
 
-Extraction of the consent and authorization capability from
+This runbook extracts the consent and authorization capability from
 `enterprise-loan-management-system` (`services/openfinance-consent-authorization-service`,
 schema `consent_authorization`) into `svc-of-consent-authorization` (this
-repository), following the strangler-fig steps of `fbx-monolith-extraction`.
+repository). It follows the strangler-fig steps of `fbx-monolith-extraction`.
 Status: **Proposed**.
 
 | Field | Value |
 |---|---|
 | Context / service | `of` / `svc-of-consent-authorization` (slug `consent-authorization-service`) |
 | Capability | `consent_authorization` |
-| Slice | Consent lifecycle (create, authorize, revoke, expire), PKCE authorization code and token exchange, internal JWT lifecycle and system-secret metadata |
-| Owned data | `db_of_consent_authorization_<env>`, schema `sc_of_consent_authorization`: `consents`, `consent_scopes`, `consent_accounts`, `authorization_code_grants`, `internal_token_sessions`, `internal_system_secrets`, `outbox_event`, `dpop_proof_jti` |
+| Slice | Consent lifecycle (create, authorize, revoke, expire); PKCE authorization code and token exchange; internal JWT lifecycle; system-secret metadata |
+| Owned data | `db_of_consent_authorization_<env>`, schema `sc_of_consent_authorization`, tables `consents`, `consent_scopes`, `consent_accounts`, `consent_requested_accounts`, `authorization_code_grants`, `internal_token_sessions`, `internal_system_secrets`, `outbox_event`, `dpop_proof_jti` |
 | Events | `evt.of.consent.{created,authorized,revoked,expired}.v1` (`api/asyncapi/svc-of-consent-authorization.yaml`) |
-| Callers | TPPs on `/open-finance/v1` (DPoP); first-party channels and allow-listed payment services on `/api/v1` (Bearer) |
+| Callers | TPPs on `/open-finance/v1` (DPoP): only their own consents, never authorize. First-party channels on `/api/v1` (Bearer with `customer_id`): the customer authorizes and selects accounts. Allow-listed payment services: `GET /api/v1/consents/{consentId}` only |
 
 ## 1. Data ownership split
 
-| Monolith object (`consent_authorization`) | Owner after the split | Notes |
+| Monolith object | Owner after the split | Notes |
 |---|---|---|
-| `consents` | this service, `consents` | same columns and version; `revocation_reason` stays private, never published |
-| `consent_scopes` | this service, `consent_scopes` | fixed at creation |
-| — | this service, `consent_accounts` | new optional account binding; monolith consents have none |
-| `authorization_code_grants` | this service | only unexpired codes move; a consumed code never becomes usable again |
-| `internal_token_sessions` | this service | only unexpired sessions move; revocation is one-way |
-| `internal_system_secrets` | this service | metadata only (masked value, salted hash) |
-| `event_outbox` (Debezium) | not migrated | replaced by `outbox_event` and the polling relay; one current-state event per consent is enqueued instead |
+| `consent_authorization.consents` | this service, `consents` | Same columns and version. `revocation_reason` stays private and is never published |
+| `consent_authorization.consent_scopes` | this service, `consent_scopes` | Exported normalised (`ReadAccounts` becomes `READACCOUNTS`), as the service stores and publishes them |
+| Data services' Mongo `accountIds` (`open_finance_personal_financial_data.ais_consents`, `open_finance_business_financial_data.corporate_consents`, `open_finance_banking_metadata.metadata_consents`) | this service, `consent_requested_accounts` and, once the consent has left `PENDING`, `consent_accounts` | The monolith kept bindings only in Mongo. Sources that disagree bind nothing |
+| `authorization_code_grants` | this service | Only unexpired codes move; a consumed code never becomes usable again |
+| `internal_token_sessions` | this service | Only unexpired sessions move; revocation is one-way |
+| `internal_system_secrets` | this service | Metadata only (masked value, salted hash) |
+| `event_outbox` (Debezium) | not migrated | Replaced by `outbox_event` and the polling relay. One current-state event per consent is enqueued instead |
 
-Flyway migrations: `src/main/resources/db/migration/V1__create_consent_authorization_schema.sql`, `V2__create_outbox.sql`, `V3__create_dpop_replay_store.sql`. The service never reads monolith tables and the monolith must not read `sc_of_consent_authorization`.
+Migrations are in `src/main/resources/db/migration`:
 
-## 2. Database bootstrap (DBA, once per environment)
+- `V1` creates the schema.
+- `V2` creates the outbox.
+- `V3` creates the DPoP replay store.
+- `V4` separates the requested accounts from the selected accounts.
+- `V5` adds outbox failure handling.
+- `R__runtime_role_grants.sql` grants the runtime role DML.
 
-Terraform creates the cluster and database with the RDS-managed admin `consent_admin`. With that credential:
+The service never reads monolith tables, and the monolith must not read `sc_of_consent_authorization`.
 
-```sql
-CREATE ROLE consent_authorization_app LOGIN PASSWORD '<generated>';
-CREATE SCHEMA IF NOT EXISTS sc_of_consent_authorization AUTHORIZATION consent_authorization_app;
-REVOKE ALL ON SCHEMA public FROM PUBLIC;
-```
+## 2. Database roles (DBA, once per environment)
 
-Write `{"username":"consent_authorization_app","password":"<generated>"}` to `<env>/consent-authorization-service/db-app`. Flyway runs as this role at startup.
+Terraform creates the cluster, the database and these Secrets Manager containers: `db-app`, `db-migration`, `db-backfill`, `oidc-client` and `internal-auth`, under `<env>/consent-authorization-service/`.
 
-The backfill never uses the runtime credential. Create a separate role for it and
-drop it after the cutover:
+1. Create the owner role, the runtime role and the schema with the RDS-managed admin:
+   `psql -v owner_role=consent_authorization_owner -v runtime_role=consent_authorization_app -v db_name=db_of_consent_authorization_<env> -f db/bootstrap/01_roles_and_schema.sql "<admin conninfo>"`.
+   Then set both passwords from the secret values. The script is idempotent.
+2. Write the owner credential to `db-migration` (`{"password": ...}`) and the runtime credential to `db-app`.
+3. Deploy (`helm upgrade --install`). The `-migrate` hook Job runs `DatabaseMigrationCommand` as the owner before the pods roll out. The pods connect as `consent_authorization_app` with `SPRING_FLYWAY_ENABLED=false`, and `R__runtime_role_grants.sql` gives that role DML only.
+4. After the first deployment, run `db/bootstrap/02_backfill_role_after_migration.sql` to create the backfill role and give it its grants. It refuses to run before V5 exists, because grants on tables that do not exist yet would grant nothing. Put that credential in `db-backfill`. It is never synced to the pods.
 
-```sql
-CREATE ROLE consent_backfill LOGIN PASSWORD '<generated>';
-GRANT CREATE ON DATABASE db_of_consent_authorization_<env> TO consent_backfill;   -- backfill_stage schema
-GRANT USAGE ON SCHEMA sc_of_consent_authorization TO consent_backfill;
-GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA sc_of_consent_authorization TO consent_backfill;
-```
-
-Its credential lives in `<env>/consent-authorization-service/db-backfill` (not synced to the pods). On the monolith side the export uses a read-only role.
+For Postgres TLS, the JDBC URL may add `sslmode=verify-full&sslrootcert=<mounted global-bundle.pem>` once the chart mounts the RDS CA bundle. Today it relies on `rds.force_ssl` with the driver's default `sslmode`.
 
 ## 3. Backfill and reconciliation
 
-`db/backfill/run-backfill.sh "<monolith conninfo, read-only role>" "<consent service conninfo, user consent_backfill>"`
+### Where it runs and what it reaches
 
-1. Exports the five tables in one `REPEATABLE READ READ ONLY` snapshot (codes and sessions only if unexpired).
-2. Stages them in `backfill_stage` and merges them (`02_transform_into_consent_service.sql`): consents UPSERT when the service row is older (lower version) or differs at the same version, never when the service is ahead; scopes insert-only; codes and sessions only move towards consumed or revoked; secrets UPSERT on newer `version_number`.
-3. Enqueues one current-state event per consent whose service row equals the monolith row: topic by status (`PENDING` -> created, else the status), `eventId = md5('elms-consent-backfill:' || consent_id || ':' || status)::uuid`, `aggregateVersion` = consent version, correlation id `backfill:elms-consent:<consentId>` (the relay sends no `x-fapi-interaction-id` for these). A re-run adds nothing; a status change since the last run adds exactly one event.
-4. Reconciles (`03_reconcile.sql`): count, authorized count and an id/status/version fingerprint must match the monolith; missing scopes, missing events, codes usable here but consumed in the monolith, sessions active here but revoked there, or missing secret metadata fail the run.
+The backfill runs from an operator host or a CI agent inside the VPC, not in the mesh. That host needs `psql`, `python3` and `pymongo==4.10.1`, and three outbound connections, all over TLS:
 
-`scripts/migration/verify-backfill.sh` rehearses four runs on scratch PostgreSQL (including monolith changes between runs) and runs in CI as `deploy/data-split-rehearsal`.
+| Target | Port | Credential |
+|---|---|---|
+| Monolith PostgreSQL (`consent_authorization` schema) | 5432 | read-only role |
+| Consent service Aurora (`db_of_consent_authorization_<env>`) | 5432 | `consent_backfill` (`db-backfill`) |
+| Monolith MongoDB / DocumentDB holding the three collections above | 27017 | read-only user, through `MONGO_URI` |
 
-## 4. Cutover plan
+If the platform runs it as an in-cluster Job instead, that Job needs mesh egress to the monolith Mongo and PostgreSQL hosts: a `ServiceEntry` for each, the Sidecar egress hosts, and NetworkPolicy egress to their CIDRs on 27017 and 5432. It also needs the Aurora access the migration Job has. This is a platform change that is not in this repository.
+
+### Run
+
+```
+MONGO_URI='<read-only mongo uri>' \
+  db/backfill/run-backfill.sh "<monolith conninfo, read-only role>" "<consent service conninfo, user consent_backfill>"
+```
+
+Instead of `MONGO_URI` you can pass `BACKFILL_BINDINGS_CSV` with a file that `export_mongo_bindings.py` wrote. Without either, the run stops: consents would otherwise migrate with no account access.
+
+1. A preflight check stops the run if V5 is missing or the role lacks its grants.
+2. The run exports the monolith tables in one `REPEATABLE READ READ ONLY` snapshot, then exports the Mongo bindings (ids are validated and must be at most 64 characters).
+3. It stages everything in `backfill_stage` and merges it (`02_transform_into_consent_service.sql`):
+   - A consent is updated only when the monolith version is **higher** and the service row is not `REVOKED` or `EXPIRED`. Equal versions are never overwritten. Terminal states never move back.
+   - Bindings are recorded as the request for every consent, and as the grant only once the consent has left `PENDING`. Both inserts happen only when the service row equals the monolith row.
+   - Codes and sessions only move towards consumed or revoked. Secrets are upserted on a newer `version_number`.
+   - One current-state event is enqueued per consent whose service row equals the monolith row: `eventId = md5('elms-consent-backfill:' || consent_id || ':' || status)::uuid`. A re-run adds nothing, and a later status adds exactly one event.
+4. The run reconciles with `db/backfill/reconcile.sh`, which is read-only and idempotent. You can re-run it alone at any time while `backfill_stage` exists. It exits 1 on any `fail` finding.
+
+| Finding | Kind | Action |
+|---|---|---|
+| `conflict-same-version-different-content` | fail | Both sides changed the consent at the same version. Investigate, decide which side is right, and correct that side with a higher version |
+| `conflict-terminal-state-kept` | fail | The service row is `REVOKED` or `EXPIRED` and the monolith differs. The service wins; confirm with the squad and record it |
+| `monolith-ahead-not-merged`, `missing-in-service`, `missing-scope`, `missing-current-event` | fail | Re-run the backfill; investigate if it persists |
+| `binding-sources-disagree`, `binding-not-migrated`, `event-accounts-differ-from-binding` | fail | Mongo sources disagree, or a binding is missing. The consent has no account access until resolved |
+| `code-usable-here-but-consumed-in-monolith`, `session-active-here-but-revoked-in-monolith`, `missing-secret-metadata`, `fingerprint-differs` | fail | Re-run; never hand-edit to make a code usable |
+| `service-ahead`, `binding-for-unknown-consent`, `account-scope-without-binding`, `active-beyond-topic-retention` | info | Expected after cutover, or see section 5 |
+
+`scripts/migration/verify-backfill.sh` rehearses all of this against scratch PostgreSQL and a scratch `mongod` in CI (`deploy/data-split-rehearsal`). It covers role bootstrap, grant order, equal-version conflicts, terminal states, idempotent reconcile, disagreeing sources and the operator park and replay path.
+
+## 4. Cutover and rollback
+
+Preconditions:
+
+- The four topics exist with 6 partitions, RF 3, `cleanup.policy=delete` and 90-day retention.
+- The Keycloak client exists.
+- The consumer groups `cg.<service>.consent-projection.v1` of `svc-of-personal-financial-data`, `svc-of-business-financial-data` and `svc-of-banking-metadata` are deployed, ready to read from the earliest offset.
 
 | Step | Action | Rollback |
 |---|---|---|
-| 1 | Deploy with `OUTBOX_RELAY_ENABLED=false`; run the backfill; reconcile | drop `sc_of_consent_authorization`; nothing else changed |
-| 2 | Gateway: route `/open-finance/v1/consents/**` and `/oauth2/**` to this service behind a flag; first-party channels switch to `/api/v1/consents` | flag off (monolith still authoritative) |
-| 3 | Re-run the backfill for rows the monolith wrote before the flag flipped; reconcile | flag off |
-| 4 | Enable the relay; consumers (data services, payment services) move from the Debezium stream to `evt.of.consent.*.v1` | relay off; events stay in `outbox_event` |
-| 5 | Monolith stops writing `consent_authorization.*` | flag off; monolith tables intact |
-| 6 | After the longest consent expiry window, drop the monolith schema | restore from snapshot |
+| 1 | Deploy. The relay stays off (`OUTBOX_RELAY_ENABLED=false`, the default) and there is no gateway route. The migration Job runs | `helm uninstall` and drop `sc_of_consent_authorization`. Nothing else depends on it |
+| 2 | Run section 2 step 4, then backfill and reconcile until no `fail` remains. Repeat as often as needed | None needed; the monolith is still authoritative |
+| 3 | **Write freeze**: the monolith's consent write paths (create, authorize, revoke, `/oauth2/**`) and its expiry job are paused. Reads continue | Lift the freeze |
+| 4 | Run the final backfill. `reconcile.sh` must report no `fail` | Lift the freeze |
+| 5 | Enable the relay (`OUTBOX_RELAY_ENABLED=true` with the MSK CIDRs in `networkPolicy.dataSubnetCidrs`). Wait until `outbox.pending.events` is 0 and consumer lag is 0. The data services now project from `evt.of.consent.*.v1`; the events equal the monolith state | Relay off; events stay in `outbox_event`. Consumers ignore versions they already hold |
+| 6 | Flip the gateway flag: `/open-finance/v1/consents/**` and `/oauth2/**` go to this service, and first-party channels switch to `/api/v1/consents`. The monolith stays frozen for consent writes | **Before any write in the service**: flag off, lift the freeze. **After writes in the service**, flipping back would lose them, because there is no reverse sync. Fix forward, or freeze the service's writes and copy its changed consents back by hand (open item) |
+| 7 | Retire: after the latest `expires_at` of every consent the monolith created (at most 90 days for new ones), drop the monolith schema. Run `04_drop_stage.sql`, then drop `consent_backfill` and its secret | Restore from snapshot |
 
-Codes issued by the monolith expire within minutes (`authorization-code-ttl`), so step 3 normally finds none still usable.
+Monolith codes expire within minutes (`authorization-code-ttl`), so step 4 normally finds none still usable.
 
-## 5. Verification
+## 5. Topic retention and consent lifetime
 
-- `./gradlew check` (unit, API, ArchUnit, JaCoCo >= 0.85) and with `TEST_DB_URL` the PostgreSQL tests (Flyway, locking, outbox).
-- `scripts/migration/verify-backfill.sh` against a scratch PostgreSQL.
-- After cutover: `outbox.pending.events` near zero, no `RECONCILIATION FAILED`, 401/403 rates per client in the gateway dashboards.
+Every topic keeps 90 days with `cleanup.policy=delete`, and the service refuses a consent whose `expiresAt` is more than 90 days after creation. A consumer that replays from the earliest offset therefore sees the latest event of every consent still in force.
 
-## 6. Acceptance checklist
+Monolith consents may live longer. Reconciliation lists them as `info|active-beyond-topic-retention|<id> expires <date>`. Before step 5, ask the platform to raise `retention.ms` on the four topics to cover the latest listed date. Return it to `7776000000` after that date.
+
+## 6. Outbox operations (ADR-021 decision 4)
+
+- Payload errors (RecordTooLarge, Serialization, InvalidTopic) park the row with `parked_reason`, and the relay continues. Later events of the same consent wait behind it.
+- Every other error (authorization, broker, timeout, a producer that cannot be built, anything unclassified) stops the batch without marking any row. The relay retries with backoff, from 1 s up to 5 min. **No row is ever parked automatically because of time.**
+
+Alerts. The metrics carry the common tags `app=<service account>` and `service`.
+
+| Metric | Alert |
+|---|---|
+| `outbox_oldest_pending_age_seconds` | **Page the Consent and Authorization Squad** when it stays above 300 for 10 minutes (proposed threshold) |
+| `outbox_send_failures_total{exception}` | Ticket when it rises; the tag is the exception class only |
+| `outbox_relay_halted` | Shows the relay is backing off; read it together with the age alert |
+| `outbox_parked_events` | Ticket when above 0 |
+
+Only an operator parks a row for any other reason, by hand, with a reason. Each command records who, when and why:
+
+```
+scripts/ops/outbox-park.sh "<consent service conninfo>" list
+scripts/ops/outbox-park.sh "<consent service conninfo>" park   <event-id> "<reason>" "<ticket>"
+scripts/ops/outbox-park.sh "<consent service conninfo>" replay <event-id> "<reason>" "<ticket>"
+```
+
+`park` moves a `PENDING` row to `PARKED`. `replay` moves it back to `PENDING` and keeps the previous reason in `last_error`. The database refuses a `PARKED` row without a reason.
+
+## 7. Verification
+
+- `./gradlew clean check` runs the unit, API and ArchUnit tests and JaCoCo (at least 0.85). With `TEST_DB_URL` it also runs the PostgreSQL tests (Flyway, locking, single-use codes, outbox, runtime role); in CI they fail instead of skipping when `TEST_DB_URL` is missing.
+- Run `scripts/migration/verify-backfill.sh` against scratch PostgreSQL and MongoDB.
+- After cutover, check that:
+  - `outbox_oldest_pending_age_seconds` stays low;
+  - there is no `RECONCILIATION FAILED`;
+  - the 401, 403 and 404 rates per client in the gateway dashboards stay normal.
+
+## 8. Acceptance checklist
 
 - [x] Service builds and tests standalone, including PostgreSQL integration tests
-- [x] Own schema and Flyway migrations; Hibernate validates at startup
+- [x] Own schema; Flyway as the owner; runtime role with DML only; Hibernate validates at startup
 - [x] Events through a transactional outbox to `evt.of.consent.*.v1`
-- [x] Backfill with UPSERT re-runs rehearsed in CI
+- [x] Backfill with Mongo bindings, safe merges and idempotent reconciliation, rehearsed in CI
 - [x] Image, Helm chart and Terraform checked in CI (`Deployability`)
-- [ ] Gateway route and flag (platform gateway configuration)
-- [ ] Topics and Keycloak client created on the platform
+- [ ] Gateway route, flag and monolith write freeze (platform gateway configuration)
+- [ ] Topics, Keycloak client and the backfill host's egress set up on the platform
+- [ ] Oldest-pending-age alert wired to the squad's pager
 - [ ] Production backfill and reconciliation report attached here

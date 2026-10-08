@@ -75,6 +75,22 @@ Bu repository, FinTechBankX DDD/EDA dönüşümünde **svc-of-consent-authorizat
 | Data split from the monolith | [RUNBOOK-EXTRACT-of-consent_authorization](docs/migration/RUNBOOK-EXTRACT-of-consent_authorization.md) |
 | Deployment and Well-Architected mapping | [DEPLOYMENT_AND_WELL_ARCHITECTED](docs/architecture/DEPLOYMENT_AND_WELL_ARCHITECTED.md) |
 
+### Consent model and callers
+
+- **Who may do what.** A TPP (DPoP token on `/open-finance/v1`) creates, reads, lists and revokes only consents whose `participantId` equals its `azp`; it never authorizes (403), and another TPP's consent answers 404. Only the customer authorizes, through a first-party channel on `/api/v1` (token with the `customer_id` claim). Tokens with the service role are refused on `/open-finance/**` (403) and may only call `GET /api/v1/consents/{consentId}`.
+- **Accounts.** The TPP's `accountIds` are a request (`requestedAccountIds`). The customer selects a non-empty subset when authorizing; it is required for account-reading scopes. Only that selection is bound and published. An empty `accountIds` means no account access.
+- **Lifetime.** A consent may live at most 90 days from creation, which equals the retention of the `evt.of.consent.*.v1` topics.
+- **Service callers.** `openfinance.consent.service-callers` allows only `svc-pay-bulk-orchestration` today. Payment initiation, request-to-pay and recurring mandates are added to the list once their teams confirm they read consents through `GET /api/v1/consents/{consentId}`.
+- **Interim risk: account ownership.** `OPENFINANCE_CONSENT_ACCOUNT_OWNERSHIP_MODE=trusted-channel` (the default) accepts the account selection made in the authenticated first-party channel without asking an account directory, because none exists yet. A compromised or faulty first-party channel could therefore bind an account the customer does not hold. The data services must keep checking ownership on every read until `directory` mode (`OPENFINANCE_CONSENT_ACCOUNT_DIRECTORY_URL`, fails closed with 503) is switched on. Decision record: [DEPLOYMENT_AND_WELL_ARCHITECTED](docs/architecture/DEPLOYMENT_AND_WELL_ARCHITECTED.md#decisions).
+
+### Database roles and migrations
+
+Flyway does not run in the pods. A Helm pre-install/pre-upgrade hook Job (`templates/migration-job.yaml`, `DatabaseMigrationCommand`) applies the migrations as the schema owner, using `<env>/consent-authorization-service/db-migration`. The pods connect as the runtime role, which has DML only and gets its grants from `R__runtime_role_grants.sql`. A new table must be added to that file. The DBA bootstrap is in `db/bootstrap`. Locally, `./gradlew bootRun` still migrates at startup as the datasource user.
+
+### Outbox failures (ADR-021 decision 4)
+
+Payload errors (RecordTooLarge, Serialization, InvalidTopic) park the row and the relay continues. Any other error stops the batch without marking a row, and the relay retries with backoff. Rows are never parked automatically because of time. Alerts: `outbox.oldest.pending.age.seconds` (pages the squad), `outbox.send.failures{exception}`, `outbox.relay.halted`, `outbox.parked.events`. Operators park or replay with `scripts/ops/outbox-park.sh`. The relay is off unless `OUTBOX_RELAY_ENABLED=true`.
+
 Layout: `domain` (consent, PKCE grant, events, ports) <- `application` (use cases) <- `infrastructure` (REST, security, JPA, outbox); the internal JWT lifecycle sits in the same layers as `domain.jwtlifecycle`, `application.jwtlifecycle` and `infrastructure.jwtlifecycle` (the package root is pinned: the only domain package is `com.enterprise.openfinance.consentauthorization.domain`). ArchUnit rules in `HexagonalArchitectureTest` run under `check`.
 
 <!-- cell-architecture-start -->
