@@ -36,7 +36,8 @@ class ConsentManagementControllerUnitTest {
 
     private final ConsentManagementUseCase useCase = Mockito.mock(ConsentManagementUseCase.class);
     private final ConsentCallerResolver callers = Mockito.mock(ConsentCallerResolver.class);
-    private final ConsentManagementController controller = new ConsentManagementController(useCase, callers, CLOCK);
+    private final ConsentManagementController controller = new ConsentManagementController(
+            useCase, callers, new ConsentOwnerOperations(useCase, CLOCK), CLOCK);
 
     @Test
     void shouldCreateConsentForTheCallingTppAndPassAccountIds() {
@@ -160,10 +161,13 @@ class ConsentManagementControllerUnitTest {
     }
 
     @Test
-    void shouldRejectAuthorizationSchemeThatIsNeitherDpopNorBearer() {
+    void shouldRejectAnyAuthorizationSchemeOtherThanDpop() {
         CreateConsentRequest request = new CreateConsentRequest("CUST-5", "TPP-5", Set.of("ReadAccounts"), "PFM", NOW.plusSeconds(3600));
 
         assertThatThrownBy(() -> controller.createConsent("Basic dXNlcjpwYXNz", DPOP, INTERACTION_ID, request))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("DPoP");
+        assertThatThrownBy(() -> controller.createConsent("Bearer test-token", DPOP, INTERACTION_ID, request))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("DPoP");
     }

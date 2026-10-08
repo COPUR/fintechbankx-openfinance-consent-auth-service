@@ -150,9 +150,9 @@ class ConsentDurabilityPostgresIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
         String consentId = body.replaceAll(".*\"consentId\":\"([^\"]+)\".*", "$1");
 
-        mvc.perform(post("/open-finance/v1/consents/{id}/authorize", consentId).with(bearer("psu.CUST-PG")))
+        mvc.perform(post("/api/v1/consents/{id}/authorize", consentId).with(bearer("psu.CUST-PG")))
                 .andExpect(status().isOk());
-        mvc.perform(post("/open-finance/v1/consents/{id}/authorize", consentId).with(bearer("psu.CUST-PG")))
+        mvc.perform(post("/api/v1/consents/{id}/authorize", consentId).with(bearer("psu.CUST-PG")))
                 .andExpect(status().isOk());
         mvc.perform(patch("/open-finance/v1/consents/{id}/revoke", consentId).with(dpop("tpp.TPP-PG"))
                         .contentType("application/json").content("{\"reason\":\"customer request\"}"))

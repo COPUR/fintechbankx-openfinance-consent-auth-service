@@ -1,0 +1,261 @@
+openapi: 3.0.3
+info:
+  title: Consent and Authorization Service internal and first-party API
+  version: 0.1.0
+  description: >-
+    Bearer API of svc-of-consent-authorization for callers inside FinTechBankX.
+    The platform applies DPoP by path: everything under /open-finance/v1 is
+    TPP-facing and needs DPoP (see consent-authorization-service.yaml), while
+    internal client-credentials callers and first-party channels use /api/v1 with a
+    plain Bearer token. Tokens come from Keycloak realm fintechbankx; issuer and
+    audience (svc-of-consent-authorization) are validated, and the service mesh
+    (mTLS) binds the calling workload. Not routed through the external gateway.
+servers:
+  - url: http://consent-authorization-service.open-finance.svc.cluster.local:8080/api/v1
+paths:
+  /consents/{ConsentId}:
+    get:
+      summary: Consent check for payment services
+      description: >-
+        Minimal view a payment service needs before acting under a consent. The
+        token needs realm role service and an azp listed in
+        openfinance.consent.service-callers (by default svc-pay-bulk-orchestration,
+        svc-pay-initiation-settlement, svc-pay-request-to-pay and
+        svc-pay-recurring-mandates). Any consent id may be read by these callers.
+      operationId: getConsentServiceView
+      tags:
+        - Service consent check
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConsentId'
+        - $ref: '#/components/parameters/InteractionId'
+      responses:
+        '200':
+          description: Consent service view
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsentServiceView'
+        '401':
+          description: Missing or invalid token (including a token for another audience)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Caller is not an allow-listed service
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Consent not found
+  /consents:
+    get:
+      summary: List the signed-in customer's consents
+      description: First-party channels only (azp in openfinance.consent.first-party-clients).
+      operationId: listCustomerConsents
+      tags:
+        - First-party consents
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/InteractionId'
+        - name: customerId
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The customer's consents; empty when customerId is not the signed-in customer
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ConsentResponse'
+        '403':
+          description: Caller is not a first-party channel
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /consents/{ConsentId}/authorize:
+    post:
+      summary: Customer authorizes a consent
+      operationId: authorizeCustomerConsent
+      tags:
+        - First-party consents
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConsentId'
+        - $ref: '#/components/parameters/InteractionId'
+      responses:
+        '200':
+          description: Consent authorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsentResponse'
+        '403':
+          description: Caller is not a first-party channel acting for the owning customer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Consent not found or not the customer's
+        '409':
+          description: Consent cannot be authorized in its current state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /consents/{ConsentId}/revoke:
+    patch:
+      summary: Customer revokes a consent
+      operationId: revokeCustomerConsent
+      tags:
+        - First-party consents
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConsentId'
+        - $ref: '#/components/parameters/InteractionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - reason
+              properties:
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Consent revoked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsentResponse'
+        '403':
+          description: Caller is not a first-party channel acting for the owning customer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Consent not found or not the customer's
+components:
+  parameters:
+    ConsentId:
+      name: ConsentId
+      in: path
+      required: true
+      schema:
+        type: string
+    InteractionId:
+      name: X-FAPI-Interaction-ID
+      in: header
+      required: false
+      description: Correlation id propagated into logs and outbox events and echoed back; generated when absent.
+      schema:
+        type: string
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ConsentServiceView:
+      type: object
+      required:
+        - consentId
+        - participantId
+        - customerId
+        - scopes
+        - accountIds
+        - status
+        - expiresAt
+        - usable
+      properties:
+        consentId:
+          type: string
+        participantId:
+          type: string
+          description: Keycloak client id of the TPP the consent was granted to.
+        customerId:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        accountIds:
+          type: array
+          description: Internal account ids the consent is restricted to; empty when not bound.
+          items:
+            type: string
+        status:
+          type: string
+          enum: [PENDING, AUTHORIZED, REVOKED, EXPIRED]
+          description: An AUTHORIZED consent past expiresAt is reported as EXPIRED.
+        expiresAt:
+          type: string
+          format: date-time
+        usable:
+          type: boolean
+          description: True only when status is AUTHORIZED and expiresAt is in the future.
+    ConsentResponse:
+      type: object
+      properties:
+        consentId:
+          type: string
+        customerId:
+          type: string
+        participantId:
+          type: string
+        status:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        accountIds:
+          type: array
+          items:
+            type: string
+        purpose:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        authorizedAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: string
+          format: date-time
+        revocationReason:
+          type: string
+        active:
+          type: boolean
+    ErrorResponse:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        interactionId:
+          type: string
+        timestamp:
+          type: string
+          format: date-time

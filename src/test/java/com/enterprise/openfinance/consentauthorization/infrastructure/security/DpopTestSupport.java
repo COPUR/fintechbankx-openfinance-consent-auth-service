@@ -12,7 +12,9 @@ import com.nimbusds.jwt.SignedJWT;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
+import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
 import org.springframework.security.oauth2.jwt.BadJwtException;
+import org.springframework.security.oauth2.jwt.JwtValidationException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
@@ -28,11 +30,13 @@ import java.util.UUID;
  * Test identities and RFC 9449 proofs. Access tokens are opaque strings decoded by
  * {@link #jwtDecoder()} into Keycloak-shaped claims:
  * {@code tpp.<clientId>} (DPoP-bound TPP), {@code tppunbound.<clientId>} (no cnf),
- * {@code psu.<customerId>} (first-party channel), {@code svc.<clientId>} (realm role service).
+ * {@code psu.<customerId>} (first-party channel), {@code svc.<clientId>} (realm role service),
+ * {@code wrongaud.<clientId>} (service token for another audience).
  */
 public final class DpopTestSupport {
 
     public static final String AUDIENCE = "svc-of-consent-authorization";
+    public static final String ISSUER = "https://identity.test/realms/fintechbankx";
     private static final ECKey HOLDER_KEY = generate();
     private static final ECKey OTHER_KEY = generate();
 
@@ -90,7 +94,7 @@ public final class DpopTestSupport {
         };
     }
 
-    /** MockMvc: Authorization: Bearer (no proof), for exempt callers. */
+    /** MockMvc: Authorization: Bearer (no proof), for /api/v1/** callers. */
     public static RequestPostProcessor bearer(String accessToken) {
         return request -> {
             request.addHeader("Authorization", "Bearer " + accessToken);
@@ -108,7 +112,7 @@ public final class DpopTestSupport {
             String kind = token.substring(0, dot);
             String id = token.substring(dot + 1);
             Map<String, Object> claims = new LinkedHashMap<>();
-            claims.put("iss", "https://identity.test/realms/fintechbankx");
+            claims.put("iss", ISSUER);
             claims.put("aud", List.of(AUDIENCE));
             switch (kind) {
                 case "tpp" -> {
@@ -131,10 +135,23 @@ public final class DpopTestSupport {
                     claims.put("azp", id);
                     claims.put("realm_access", Map.of("roles", List.of("service")));
                 }
+                case "wrongaud" -> {
+                    // A service token minted for another resource server.
+                    claims.put("aud", List.of("svc-of-some-other-service"));
+                    claims.put("sub", "service-account-" + id);
+                    claims.put("azp", id);
+                    claims.put("realm_access", Map.of("roles", List.of("service")));
+                }
                 default -> throw new BadJwtException("unknown test token");
             }
             Instant now = Instant.now();
-            return new Jwt(token, now, now.plusSeconds(300), Map.of("alg", "RS256"), claims);
+            Jwt jwt = new Jwt(token, now, now.plusSeconds(300), Map.of("alg", "RS256"), claims);
+            // Same issuer and audience checks as the Keycloak-backed decoder.
+            OAuth2TokenValidatorResult result = ConsentApiSecurityConfiguration.tokenValidator(ISSUER, AUDIENCE).validate(jwt);
+            if (result.hasErrors()) {
+                throw new JwtValidationException("test token failed validation", result.getErrors());
+            }
+            return jwt;
         };
     }
 

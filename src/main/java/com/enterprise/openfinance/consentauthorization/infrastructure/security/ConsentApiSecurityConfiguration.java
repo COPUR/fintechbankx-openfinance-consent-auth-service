@@ -7,10 +7,13 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.authorization.AuthorizationManager;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -25,9 +28,12 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.AccessDeniedHandler;
+import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 
 import java.time.Clock;
 import java.util.Collection;
@@ -36,15 +42,26 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Security for the TPP-facing consent API (/open-finance/**): Keycloak access
- * tokens validated for issuer and audience, realm roles mapped to ROLE_*, and
- * DPoP proofs required from TPP callers. The OAuth endpoints (/oauth2/**) and the
- * internal JWT lifecycle API keep their own rules in InternalSecurityConfiguration.
+ * Security for the consent APIs. DPoP applies by path:
+ * <ul>
+ *   <li>/open-finance/** is TPP-facing: Keycloak token (issuer and aud checked)
+ *       presented with the DPoP scheme and a valid proof, whoever the caller is;</li>
+ *   <li>/api/v1/consents/** is for internal and first-party callers with Bearer:
+ *       GET /api/v1/consents/{id} needs realm role "service" and an azp on
+ *       openfinance.consent.service-callers; the other /api/v1/consents operations
+ *       need an azp on openfinance.consent.first-party-clients.</li>
+ * </ul>
+ * The OAuth endpoints (/oauth2/**) and the internal JWT lifecycle API keep their
+ * own rules in InternalSecurityConfiguration.
  */
 @Configuration
 @EnableScheduling
-@EnableConfigurationProperties({OidcProperties.class, DpopProperties.class})
+@EnableConfigurationProperties({OidcProperties.class, DpopProperties.class, ConsentCallerProperties.class})
 public class ConsentApiSecurityConfiguration {
+
+    static final String TPP_PATHS = "/open-finance/**";
+    static final String SERVICE_VIEW_PATH = "/api/v1/consents/*";
+    static final String FIRST_PARTY_PATHS = "/api/v1/consents/**";
 
     @Bean
     @Order(1)
@@ -52,19 +69,24 @@ public class ConsentApiSecurityConfiguration {
                                                       JwtDecoder jwtDecoder,
                                                       DpopProofValidator dpopProofValidator,
                                                       DpopProperties dpopProperties,
+                                                      ConsentCallerProperties callers,
                                                       ObjectMapper objectMapper) throws Exception {
-        http.securityMatcher("/open-finance/**")
+        http.securityMatcher(TPP_PATHS, FIRST_PARTY_PATHS)
                 .csrf(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .authorizeHttpRequests(auth -> auth.anyRequest().authenticated())
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(HttpMethod.GET, SERVICE_VIEW_PATH).access(allowListedService(callers))
+                        .requestMatchers(FIRST_PARTY_PATHS).access(firstPartyChannel(callers))
+                        .anyRequest().authenticated())
+                .exceptionHandling(ex -> ex.accessDeniedHandler(forbidden(objectMapper)))
                 .oauth2ResourceServer(oauth -> oauth
                         .bearerTokenResolver(new DpopAwareBearerTokenResolver())
                         .authenticationEntryPoint(unauthorized(objectMapper))
                         .jwt(jwt -> jwt.decoder(jwtDecoder).jwtAuthenticationConverter(realmRoleConverter())));
         if (dpopProperties.enabled()) {
-            http.addFilterAfter(new DpopProofFilter(dpopProofValidator, dpopProperties, objectMapper),
+            http.addFilterAfter(new DpopProofFilter(dpopProofValidator, objectMapper),
                     BearerTokenAuthenticationFilter.class);
         }
         return http.build();
@@ -117,6 +139,40 @@ public class ConsentApiSecurityConfiguration {
     @Bean
     DpopReplayPurge dpopReplayPurge(DpopReplayStore replayStore, Clock clock) {
         return new DpopReplayPurge(replayStore, clock);
+    }
+
+    /** Realm role "service" and azp (or client_id) on openfinance.consent.service-callers. */
+    static AuthorizationManager<RequestAuthorizationContext> allowListedService(ConsentCallerProperties callers) {
+        return (authentication, context) -> new AuthorizationDecision(
+                authentication.get() instanceof JwtAuthenticationToken jwt
+                        && hasRole(jwt, "ROLE_SERVICE")
+                        && callers.isServiceCaller(clientId(jwt.getToken())));
+    }
+
+    /** A first-party channel acting for a customer; never a service account. */
+    static AuthorizationManager<RequestAuthorizationContext> firstPartyChannel(ConsentCallerProperties callers) {
+        return (authentication, context) -> new AuthorizationDecision(
+                authentication.get() instanceof JwtAuthenticationToken jwt
+                        && !hasRole(jwt, "ROLE_SERVICE")
+                        && callers.isFirstPartyClient(clientId(jwt.getToken())));
+    }
+
+    private static boolean hasRole(JwtAuthenticationToken jwt, String role) {
+        return jwt.getAuthorities().stream().anyMatch(authority -> role.equals(authority.getAuthority()));
+    }
+
+    private static String clientId(Jwt jwt) {
+        String azp = jwt.getClaimAsString("azp");
+        return azp != null && !azp.isBlank() ? azp : jwt.getClaimAsString("client_id");
+    }
+
+    static AccessDeniedHandler forbidden(ObjectMapper objectMapper) {
+        return (request, response, exception) -> {
+            response.setStatus(403);
+            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            objectMapper.writeValue(response.getOutputStream(), ErrorResponse.of(
+                    "FORBIDDEN", "the caller may not use this resource", request.getHeader("X-FAPI-Interaction-ID")));
+        };
     }
 
     static AuthenticationEntryPoint unauthorized(ObjectMapper objectMapper) {

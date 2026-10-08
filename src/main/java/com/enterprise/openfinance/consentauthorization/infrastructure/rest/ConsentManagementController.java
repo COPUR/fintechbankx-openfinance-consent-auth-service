@@ -26,15 +26,13 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * Consent API. The caller is always taken from the validated access token
- * ({@link ConsentCallerResolver}); ids in the body or path are checked against
- * it. A consent the caller may not see is reported as 404 so that consent ids
- * cannot be probed; a visible consent the caller may not change is 403.
+ * TPP-facing consent API (/open-finance/v1, DPoP-bound tokens only). The caller
+ * is always taken from the validated access token ({@link ConsentCallerResolver});
+ * ids in the body or path are checked against it ({@link ConsentOwnerOperations}).
  */
 @RestController
 @Validated
@@ -43,13 +41,16 @@ public class ConsentManagementController {
 
     private final ConsentManagementUseCase consentManagementUseCase;
     private final ConsentCallerResolver callerResolver;
+    private final ConsentOwnerOperations operations;
     private final Clock clock;
 
     public ConsentManagementController(ConsentManagementUseCase consentManagementUseCase,
                                        ConsentCallerResolver callerResolver,
+                                       ConsentOwnerOperations operations,
                                        Clock clock) {
         this.consentManagementUseCase = consentManagementUseCase;
         this.callerResolver = callerResolver;
+        this.operations = operations;
         this.clock = clock;
     }
 
@@ -87,12 +88,7 @@ public class ConsentManagementController {
             @RequestHeader("X-FAPI-Interaction-ID") @NotBlank String interactionId,
             @PathVariable @NotBlank String consentId) {
         validateSecurityHeaders(authorization, interactionId);
-        ConsentParty caller = callerResolver.currentParty();
-
-        return consentManagementUseCase.getConsent(consentId)
-                .filter(consent -> consent.isVisibleTo(caller))
-                .map(consent -> ResponseEntity.ok(ConsentResponse.from(consent, now())))
-                .orElseGet(() -> ResponseEntity.notFound().build());
+        return operations.get(callerResolver.currentParty(), consentId);
     }
 
     @GetMapping
@@ -102,14 +98,7 @@ public class ConsentManagementController {
             @RequestHeader("X-FAPI-Interaction-ID") @NotBlank String interactionId,
             @RequestParam("customerId") @NotBlank String customerId) {
         validateSecurityHeaders(authorization, interactionId);
-        ConsentParty caller = callerResolver.currentParty();
-        boolean everyConsentOfCustomer = caller.mayListConsentsOf(customerId);
-
-        List<ConsentResponse> responses = consentManagementUseCase.listConsentsByCustomer(customerId).stream()
-                .filter(consent -> everyConsentOfCustomer || consent.isVisibleTo(caller))
-                .map(consent -> ConsentResponse.from(consent, now()))
-                .toList();
-        return ResponseEntity.ok(responses);
+        return ResponseEntity.ok(operations.listByCustomer(callerResolver.currentParty(), customerId));
     }
 
     @PostMapping("/{consentId}/authorize")
@@ -119,19 +108,7 @@ public class ConsentManagementController {
             @RequestHeader("X-FAPI-Interaction-ID") @NotBlank String interactionId,
             @PathVariable @NotBlank String consentId) {
         validateSecurityHeaders(authorization, interactionId);
-        ConsentParty caller = callerResolver.currentParty();
-        if (!visible(consentId, caller)) {
-            return ResponseEntity.notFound().build();
-        }
-        Consent current = consentManagementUseCase.getConsent(consentId).orElseThrow();
-        if (!current.isAuthorizableBy(caller)) {
-            throw new ConsentAccessDeniedException("only the customer who owns the consent can authorize it");
-        }
-
-        Optional<ConsentResponse> result = consentManagementUseCase.authorizeConsent(consentId)
-                .map(consent -> ConsentResponse.from(consent, now()));
-        return result.map(ResponseEntity::ok)
-                .orElseGet(() -> ResponseEntity.notFound().build());
+        return operations.authorize(callerResolver.currentParty(), consentId);
     }
 
     @PatchMapping("/{consentId}/revoke")
@@ -142,31 +119,13 @@ public class ConsentManagementController {
             @PathVariable @NotBlank String consentId,
             @RequestBody @Valid RevokeConsentRequest request) {
         validateSecurityHeaders(authorization, interactionId);
-        ConsentParty caller = callerResolver.currentParty();
-        if (!visible(consentId, caller)) {
-            return ResponseEntity.notFound().build();
-        }
-        Consent current = consentManagementUseCase.getConsent(consentId).orElseThrow();
-        if (!current.isRevocableBy(caller)) {
-            throw new ConsentAccessDeniedException("only the owning participant or customer can revoke the consent");
-        }
-
-        Optional<ConsentResponse> result = consentManagementUseCase.revokeConsent(consentId, request.reason())
-                .map(consent -> ConsentResponse.from(consent, now()));
-        return result.map(ResponseEntity::ok)
-                .orElseGet(() -> ResponseEntity.notFound().build());
-    }
-
-    private boolean visible(String consentId, ConsentParty caller) {
-        return consentManagementUseCase.getConsent(consentId)
-                .map(consent -> consent.isVisibleTo(caller))
-                .orElse(false);
+        return operations.revoke(callerResolver.currentParty(), consentId, request.reason());
     }
 
     private static void validateSecurityHeaders(String authorization, String interactionId) {
         String scheme = authorization.trim();
-        if (!scheme.regionMatches(true, 0, "DPoP ", 0, 5) && !scheme.regionMatches(true, 0, "Bearer ", 0, 7)) {
-            throw new IllegalArgumentException("Authorization header must use the DPoP (or, for internal callers, Bearer) token type");
+        if (!scheme.regionMatches(true, 0, "DPoP ", 0, 5)) {
+            throw new IllegalArgumentException("Authorization header must use the DPoP token type");
         }
         if (interactionId.isBlank()) {
             throw new IllegalArgumentException("X-FAPI-Interaction-ID header is required");

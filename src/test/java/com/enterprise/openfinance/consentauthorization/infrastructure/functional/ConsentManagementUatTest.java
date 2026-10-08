@@ -94,7 +94,7 @@ class ConsentManagementUatTest {
 
         psu("CUST-UAT-1001")
                 .when()
-                .post("/open-finance/v1/consents/{consentId}/authorize", consentId)
+                .post("/api/v1/consents/{consentId}/authorize", consentId)
                 .then()
                 .statusCode(200)
                 .body("status", equalTo("AUTHORIZED"))
@@ -165,7 +165,7 @@ class ConsentManagementUatTest {
 
         psu("CUST-UAT-1003")
                 .when()
-                .post("/open-finance/v1/consents/{consentId}/authorize", consentId)
+                .post("/api/v1/consents/{consentId}/authorize", consentId)
                 .then()
                 .statusCode(409)
                 .body("code", equalTo("CONFLICT"))
@@ -203,7 +203,7 @@ class ConsentManagementUatTest {
 
         psu("CUST-UAT-PKCE")
                 .when()
-                .post("/open-finance/v1/consents/{consentId}/authorize", consentId)
+                .post("/api/v1/consents/{consentId}/authorize", consentId)
                 .then()
                 .statusCode(200);
 

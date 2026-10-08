@@ -65,7 +65,7 @@ class ConsentManagementApiIntegrationTest {
     void shouldCreateAuthorizeListAndRevokeConsentViaApi() throws Exception {
         String consentId = createConsent(TPP, "TPP-IT-01", CUSTOMER_ID);
 
-        mockMvc.perform(post("/open-finance/v1/consents/{consentId}/authorize", consentId).with(bearer(PSU)))
+        mockMvc.perform(post("/api/v1/consents/{consentId}/authorize", consentId).with(bearer(PSU)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("AUTHORIZED"))
                 .andExpect(jsonPath("$.active").value(true));
@@ -76,7 +76,7 @@ class ConsentManagementApiIntegrationTest {
                 .andExpect(jsonPath("$.accountIds[0]").value("ACC-IT-1"))
                 .andExpect(jsonPath("$.customerId").value(CUSTOMER_ID));
 
-        mockMvc.perform(get("/open-finance/v1/consents").param("customerId", CUSTOMER_ID).with(bearer(PSU)))
+        mockMvc.perform(get("/api/v1/consents").param("customerId", CUSTOMER_ID).with(bearer(PSU)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].consentId").value(consentId));
 
@@ -99,7 +99,7 @@ class ConsentManagementApiIntegrationTest {
         mockMvc.perform(patch("/open-finance/v1/consents/{consentId}/revoke", consentId).with(dpop("tpp.TPP-FOREIGN"))
                         .contentType("application/json").content("{\"reason\":\"x\"}"))
                 .andExpect(status().isNotFound());
-        mockMvc.perform(post("/open-finance/v1/consents/{consentId}/authorize", consentId).with(bearer("psu.CUST-OTHER")))
+        mockMvc.perform(post("/api/v1/consents/{consentId}/authorize", consentId).with(bearer("psu.CUST-OTHER")))
                 .andExpect(status().isNotFound());
         mockMvc.perform(get("/open-finance/v1/consents").param("customerId", "CUST-IT-2001").with(dpop("tpp.TPP-FOREIGN")))
                 .andExpect(status().isOk())
@@ -124,14 +124,47 @@ class ConsentManagementApiIntegrationTest {
     }
 
     @Test
-    void shouldLetAnInternalServiceReadWithoutDpopButNotRevoke() throws Exception {
+    void shouldRejectBearerTokensOnTheTppFacingPathWhoeverTheCallerIs() throws Exception {
         String consentId = createConsent(TPP, "TPP-IT-01", "CUST-IT-5001");
 
-        mockMvc.perform(get("/open-finance/v1/consents/{consentId}", consentId).with(bearer("svc.svc-of-retail-data")))
-                .andExpect(status().isOk());
-        mockMvc.perform(patch("/open-finance/v1/consents/{consentId}/revoke", consentId).with(bearer("svc.svc-of-retail-data"))
+        // DPoP applies by path: /open-finance/v1/** is TPP-facing, so Bearer is 401 even for
+        // internal services and first-party channels (they use /api/v1/**).
+        mockMvc.perform(get("/open-finance/v1/consents/{consentId}", consentId).with(bearer("svc.svc-pay-bulk-orchestration")))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("INVALID_DPOP_PROOF"));
+        mockMvc.perform(post("/open-finance/v1/consents/{consentId}/authorize", consentId).with(bearer("psu.CUST-IT-5001")))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/open-finance/v1/consents").param("customerId", "CUST-IT-5001").with(bearer("psu.CUST-IT-5001")))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void shouldLetTheOwningCustomerRevokeThroughTheFirstPartyApi() throws Exception {
+        String consentId = createConsent(TPP, "TPP-IT-01", "CUST-IT-5101");
+
+        mockMvc.perform(patch("/api/v1/consents/{consentId}/revoke", consentId).with(bearer("psu.CUST-IT-5102"))
                         .contentType("application/json").content("{\"reason\":\"x\"}"))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(patch("/api/v1/consents/{consentId}/revoke", consentId).with(bearer("psu.CUST-IT-5101"))
+                        .contentType("application/json").content("{\"reason\":\"no longer needed\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REVOKED"));
+    }
+
+    @Test
+    void shouldKeepTppsAndServicesOffTheFirstPartyApi() throws Exception {
+        String consentId = createConsent(TPP, "TPP-IT-01", "CUST-IT-5201");
+
+        mockMvc.perform(post("/api/v1/consents/{consentId}/authorize", consentId).with(bearer(TPP)))
                 .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/consents").param("customerId", "CUST-IT-5201").with(bearer("svc.svc-pay-bulk-orchestration")))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/consents").param("customerId", "CUST-IT-5201").with(bearer("psu.CUST-IT-5201")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].consentId").value(consentId));
+        mockMvc.perform(get("/api/v1/consents").param("customerId", "CUST-IT-5201").with(bearer("psu.CUST-IT-5299")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
     }
 
     @Test

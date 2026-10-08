@@ -101,6 +101,19 @@ openfinance:
   consent:
     persistence:
       mode: database
+    # DPoP applies by path: /open-finance/v1/** is TPP-only (DPoP); these callers use
+    # /api/v1/consents/** with Bearer. Internal services (Keycloak client ids with realm
+    # role "service") may read GET /api/v1/consents/{id}; override with
+    # OPENFINANCE_CONSENT_SERVICE_CALLERS (comma-separated).
+    service-callers:
+      - svc-pay-bulk-orchestration
+      - svc-pay-initiation-settlement
+      - svc-pay-request-to-pay
+      - svc-pay-recurring-mandates
+    # First-party channels acting for a signed-in customer (list, authorize, revoke).
+    first-party-clients:
+      - fintechbankx-web
+      - fintechbankx-mobile
   outbox:
     enabled: true
     retention: P7D
@@ -118,14 +131,11 @@ openfinance:
       audience: ${OIDC_AUDIENCE:svc-of-consent-authorization}
       psu-id-claim: ${OIDC_PSU_ID_CLAIM:customer_id}
     dpop:
-      # RFC 9449 proof required from TPP clients; internal service callers (realm role
-      # "service") and first-party channels are exempt per the platform contract.
+      # RFC 9449 proof required on every /open-finance/** request (DPoP applies by path).
       enabled: true
       proof-max-age: PT60S
       clock-skew: PT5S
       replay-store: ${DPOP_REPLAY_STORE:database}
-      exempt-roles: service
-      exempt-clients: fintechbankx-web,fintechbankx-mobile
     oauth2:
       authorization-code-ttl: ${OPENFINANCE_CA_AUTH_CODE_TTL:PT5M}
       access-token-ttl: ${OPENFINANCE_CA_ACCESS_TOKEN_TTL:PT15M}

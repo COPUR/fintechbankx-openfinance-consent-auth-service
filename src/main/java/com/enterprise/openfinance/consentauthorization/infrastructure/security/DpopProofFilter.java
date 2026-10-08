@@ -8,7 +8,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.Authentication;
-import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
@@ -17,45 +16,46 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
- * Enforces sender-constrained access tokens for TPP callers on the consent API:
- * the token must be presented with the DPoP scheme, carry cnf.jkt and come with a
- * valid proof for this request. Runs after bearer-token authentication; not a
- * Spring bean so that it only joins the consent API filter chain.
+ * Enforces sender-constrained access tokens on the TPP-facing path
+ * (/open-finance/**): the token must be presented with the DPoP scheme, carry
+ * cnf.jkt and come with a valid proof for this request. DPoP applies by path, not
+ * by caller, so there are no role or client exemptions; /api/v1/** is not
+ * filtered. Runs after bearer-token authentication; not a Spring bean so that it
+ * only joins the consent API filter chain.
  */
 public class DpopProofFilter extends OncePerRequestFilter {
 
     private final DpopProofValidator validator;
-    private final Set<String> exemptAuthorities;
-    private final Set<String> exemptClients;
+    static final String DPOP_PATH_PREFIX = "/open-finance/";
+
     private final ObjectMapper objectMapper;
 
-    public DpopProofFilter(DpopProofValidator validator, DpopProperties properties, ObjectMapper objectMapper) {
+    public DpopProofFilter(DpopProofValidator validator, ObjectMapper objectMapper) {
         this.validator = validator;
-        this.exemptAuthorities = properties.exemptRoles().stream()
-                .map(role -> "ROLE_" + role.trim().toUpperCase(Locale.ROOT))
-                .collect(Collectors.toUnmodifiableSet());
-        this.exemptClients = Set.copyOf(properties.exemptClients());
         this.objectMapper = objectMapper;
+    }
+
+    @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        String path = request.getRequestURI().substring(request.getContextPath().length());
+        return !path.startsWith(DPOP_PATH_PREFIX);
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        if (!(authentication instanceof JwtAuthenticationToken jwtAuthentication) || isExempt(jwtAuthentication)) {
+        if (!(authentication instanceof JwtAuthenticationToken jwtAuthentication)) {
             chain.doFilter(request, response);
             return;
         }
         Jwt token = jwtAuthentication.getToken();
         try {
             if (!DpopAwareBearerTokenResolver.usesDpopScheme(request)) {
-                throw new DpopValidationException("TPP access tokens must be presented with the DPoP authorization scheme");
+                throw new DpopValidationException("access tokens on /open-finance must be presented with the DPoP authorization scheme");
             }
             List<String> proofs = Collections.list(request.getHeaders("DPoP"));
             if (proofs.size() != 1 || proofs.getFirst().isBlank()) {
@@ -68,16 +68,6 @@ public class DpopProofFilter extends OncePerRequestFilter {
             return;
         }
         chain.doFilter(request, response);
-    }
-
-    private boolean isExempt(JwtAuthenticationToken authentication) {
-        for (GrantedAuthority authority : authentication.getAuthorities()) {
-            if (exemptAuthorities.contains(authority.getAuthority())) {
-                return true;
-            }
-        }
-        String clientId = authentication.getToken().getClaimAsString("azp");
-        return clientId != null && exemptClients.contains(clientId);
     }
 
     private static String boundKeyThumbprint(Jwt token) {

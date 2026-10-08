@@ -78,7 +78,7 @@ class PkceAuthorizationApiIntegrationTest {
                 .getContentAsString();
 
         String consentId = objectMapper.readTree(createResponse).path("consentId").asText();
-        mockMvc.perform(post("/open-finance/v1/consents/{consentId}/authorize", consentId).with(bearer("psu.CUST-PKCE-01")))
+        mockMvc.perform(post("/api/v1/consents/{consentId}/authorize", consentId).with(bearer("psu.CUST-PKCE-01")))
                 .andExpect(status().isOk());
 
         String verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
