@@ -17,12 +17,32 @@ info:
     OutboxConsentEventAdapter writes the envelope to sc_of_consent_authorization.outbox_event in the same transaction and
     OutboxRelay publishes it. db/backfill enqueues one current-state event per consent migrated from the monolith.
 
-    Every message uses the standard envelope (common/event-envelope.yaml). Record key is the consentId (= aggregateId).
-    aggregateVersion is the consent row's optimistic-lock version after the change, monotonic per consent; because each
-    transition has its own topic, consumers must ignore an event whose aggregateVersion is not newer than the one they
-    stored. Consumers: the retail, corporate and insurance data services (consumer group
-    `cg.<service-id>.consent-projection.v1`, own DLQ `evt.of.<own-aggregate>.dlq.v1`). A consent is usable only when
-    status is AUTHORIZED and expiresAt is in the future.
+    Every message uses the standard envelope (common/event-envelope.yaml). Record key is the consentId (= aggregateId),
+    so all events of one consent land on one partition in order; the outbox relay also keeps per-consent order when a
+    row is retried or parked. aggregateVersion is the consent row's optimistic-lock version after the change, monotonic
+    per consent; because each transition has its own topic, consumers must ignore an event whose aggregateVersion is not
+    newer than the one they stored.
+
+    A consent is usable only when status is AUTHORIZED and expiresAt is in the future. accountIds are the accounts the
+    customer selected when authorizing, never the participant's request; an empty accountIds list means the consent
+    grants access to no account at all (it does not mean "all accounts").
+
+    Retention: a consent may live at most 90 days from creation (enforced when it is created), and every topic keeps
+    records for 90 days with cleanup.policy=delete. A consumer that rebuilds its projection by replaying from the
+    earliest offset therefore sees the latest event of every consent that can still be in force.
+
+    Consumers (x-consumers below; each consumer owns its consumer group and its dead-letter topic, this producer
+    publishes no DLQ):
+    - svc-of-personal-financial-data (retail account data), group cg.svc-of-personal-financial-data.consent-projection.v1,
+      DLQ evt.of.account.dlq.v1.
+    - svc-of-business-financial-data (corporate account data), group cg.svc-of-business-financial-data.consent-projection.v1,
+      DLQ evt.of.corporate.dlq.v1.
+    - svc-of-banking-metadata (banking metadata), group cg.svc-of-banking-metadata.consent-projection.v1,
+      DLQ evt.of.metadata.dlq.v1.
+
+    Payment services do not consume these topics. svc-pay-bulk-orchestration today, and the recurring-mandates service
+    once it is onboarded, check a consent synchronously with GET /api/v1/consents/{consentId} (internal API,
+    api/openapi/consent-authorization-service-internal.yaml) at the moment they use it.
 
     Adding an optional field is a minor change; any removal, rename or type change is a new major version on a new topic
     with dual-publish.
@@ -32,6 +52,29 @@ info:
   x-service-id: svc-of-consent-authorization
   x-event-namespace: evt.of.consent
   x-owning-squad: Consent and Authorization Squad
+  x-consumers:
+  - service-id: svc-of-personal-financial-data
+    domain: retail account data
+    consumer-group: cg.svc-of-personal-financial-data.consent-projection.v1
+    dead-letter-topic: evt.of.account.dlq.v1
+    channels: [created, authorized, revoked, expired]
+  - service-id: svc-of-business-financial-data
+    domain: corporate account data
+    consumer-group: cg.svc-of-business-financial-data.consent-projection.v1
+    dead-letter-topic: evt.of.corporate.dlq.v1
+    channels: [created, authorized, revoked, expired]
+  - service-id: svc-of-banking-metadata
+    domain: banking metadata
+    consumer-group: cg.svc-of-banking-metadata.consent-projection.v1
+    dead-letter-topic: evt.of.metadata.dlq.v1
+    channels: [created, authorized, revoked, expired]
+  x-synchronous-readers:
+  - service-id: svc-pay-bulk-orchestration
+    status: allowed
+    operation: GET /api/v1/consents/{consentId}
+  - service-id: recurring-mandates service
+    status: planned, added to the allow-list once confirmed
+    operation: GET /api/v1/consents/{consentId}
 defaultContentType: application/json
 servers:
   kafka:
@@ -54,12 +97,12 @@ channels:
     bindings:
       kafka:
         topic: evt.of.consent.created.v1
-        partitions: 3
+        partitions: 6
         replicas: 3
         topicConfiguration:
           cleanup.policy:
           - delete
-          retention.ms: 604800000
+          retention.ms: 7776000000
           max.message.bytes: 1048576
         bindingVersion: 0.5.0
   authorized:
@@ -72,12 +115,12 @@ channels:
     bindings:
       kafka:
         topic: evt.of.consent.authorized.v1
-        partitions: 3
+        partitions: 6
         replicas: 3
         topicConfiguration:
           cleanup.policy:
           - delete
-          retention.ms: 604800000
+          retention.ms: 7776000000
           max.message.bytes: 1048576
         bindingVersion: 0.5.0
   revoked:
@@ -90,12 +133,12 @@ channels:
     bindings:
       kafka:
         topic: evt.of.consent.revoked.v1
-        partitions: 3
+        partitions: 6
         replicas: 3
         topicConfiguration:
           cleanup.policy:
           - delete
-          retention.ms: 604800000
+          retention.ms: 7776000000
           max.message.bytes: 1048576
         bindingVersion: 0.5.0
   expired:
@@ -108,12 +151,12 @@ channels:
     bindings:
       kafka:
         topic: evt.of.consent.expired.v1
-        partitions: 3
+        partitions: 6
         replicas: 3
         topicConfiguration:
           cleanup.policy:
           - delete
-          retention.ms: 604800000
+          retention.ms: 7776000000
           max.message.bytes: 1048576
         bindingVersion: 0.5.0
 operations:
@@ -159,7 +202,7 @@ components:
       type: object
       description: >-
         Current state of the consent after the change. Ids and facts only: no names, no raw account numbers
-        and no revocation free text.
+        and no revocation free text. Every key below is always emitted (nullable ones as null), so all are required.
       additionalProperties: true
       properties:
         consentId:
@@ -176,17 +219,44 @@ components:
           description: The PSU's internal customer id.
         scopes:
           type: array
-          description: Normalised permission codes, sorted.
+          description: >-
+            Normalised permission codes as the service stores them: upper case, separators removed (ReadAccounts is
+            published as READACCOUNTS), sorted, no duplicates.
+          uniqueItems: true
           items:
             type: string
+            enum:
+            - READACCOUNTS
+            - READBALANCES
+            - READTRANSACTIONS
+            - READBENEFICIARIES
+            - READDIRECTDEBITS
+            - READSTANDINGORDERS
+            - READPARTIES
+            - READSCHEDULEDPAYMENTS
+            - READMETADATA
+            - READPOLICIES
+            - READPRODUCTS
+            - READATMS
+            - INITIATEPAYMENTS
+            - INITIATEBULKPAYMENTS
+            - INITIATEVRP
         accountIds:
           type: array
-          description: Internal account ids the consent is bound to, sorted; empty when not bound to accounts.
+          description: >-
+            Internal account ids the customer selected when authorizing, sorted, no duplicates. The participant's
+            requested accounts are never published. An empty list means the consent grants access to no account:
+            it is empty on Created (nothing selected yet), and stays empty on Revoked or Expired when the consent was
+            never authorized. An authorized consent with an account-reading scope always has at least one account.
+          uniqueItems: true
           items:
             type: string
+            minLength: 1
+            maxLength: 64
         purpose:
           type: string
-          description: Purpose code or text declared by the TPP.
+          minLength: 1
+          description: Purpose code or text declared by the TPP; always present.
         status:
           type: string
           enum:
@@ -197,6 +267,7 @@ components:
         expiresAt:
           type: string
           format: date-time
+          description: At most 90 days after createdAt.
         createdAt:
           type: string
           format: date-time
@@ -205,11 +276,13 @@ components:
           - string
           - 'null'
           format: date-time
+          description: Null until the customer authorizes. The key is always present.
         revokedAt:
           type:
           - string
           - 'null'
           format: date-time
+          description: Null unless the consent was revoked. The key is always present.
       required:
       - consentId
       - participantId
