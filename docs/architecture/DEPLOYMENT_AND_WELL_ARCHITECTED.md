@@ -40,7 +40,7 @@ first-party channels ──────── mesh ──▶ /api/v1/consents (B
 
 ## Known gaps
 
-- `terraform validate` and the image build have not been run here (no registry or Docker daemon access); CI `deploy/terraform` and `deploy/container-image` are the proof.
+- The container image has not been built here (no Docker daemon); CI `deploy/container-image` is the proof. `terraform fmt -check` and `terraform validate` pass locally (aws provider 5.80 from a mirror).
 - Topics `evt.of.consent.*.v1` and the Keycloak client `svc-of-consent-authorization` (with the `customer-id` client scope) must exist on the platform before the relay is enabled.
 - Secret values for `db-app`, `db-backfill`, `oidc-client` and `internal-auth` are written out of band; Terraform creates only the containers.
 - DPoP `htu` is checked against the request URL as rebuilt from `X-Forwarded-*` (`forward-headers-strategy: framework`); the ingress must overwrite, not pass through, client-supplied forwarded headers. The service builds no absolute links from them.
