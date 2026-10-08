@@ -15,5 +15,8 @@ resources:
 topologySpread:
   maxSkew: 2
 config:
+  # Explicitly off in dev too: networkPolicy.dataSubnetCidrs lists no MSK brokers yet,
+  # so the relay could not reach Kafka. Set "true" together with those CIDRs.
+  OUTBOX_RELAY_ENABLED: "false"
   DPOP_PUBLIC_BASE_URL: https://api.dev.fintechbankx.example   # placeholder; set to the dev gateway origin
   TRACING_SAMPLING_PROBABILITY: "1.0"

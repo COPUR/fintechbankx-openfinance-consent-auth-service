@@ -8,7 +8,7 @@ import java.util.function.Function;
 
 /**
  * Applies the Flyway migrations as the schema OWNER role and exits; run by the
- * Helm init container ("migrate") before the runtime container starts:
+ * Helm pre-install/pre-upgrade hook Job ("migrate") before the new pods roll out:
  * <pre>java -cp "BOOT-INF/classes:BOOT-INF/lib/*" ...DatabaseMigrationCommand</pre>
  * Environment: DB_URL, FLYWAY_USER, FLYWAY_PASSWORD (secret &lt;env&gt;/&lt;slug&gt;/db-migration)
  * and DB_RUNTIME_ROLE (the DML-only role the repeatable grant migration targets).
@@ -25,8 +25,10 @@ public final class DatabaseMigrationCommand {
 
     public static void main(String[] args) {
         MigrateResult result = migrate(System::getenv);
-        System.out.println("Flyway applied " + result.migrationsExecuted + " migration(s); schema "
-                + SCHEMA + " is at version " + result.targetSchemaVersion);
+        System.out.println(result.migrationsExecuted == 0
+                ? "Schema " + SCHEMA + " is up to date"
+                : "Flyway applied " + result.migrationsExecuted + " migration(s); schema " + SCHEMA
+                        + " is at version " + result.targetSchemaVersion);
     }
 
     /** Runs the migrations with settings read through {@code env}. */

@@ -52,7 +52,9 @@ kafka:
 # Non-secret runtime settings, rendered into a ConfigMap.
 config:
   DB_URL: ""                      # jdbc:postgresql://<aurora-writer-endpoint>:5432/db_of_consent_authorization_<env>?sslmode=require
+  # Runtime role: DML only. The schema owner runs Flyway in the migration Job.
   DB_USERNAME: consent_authorization_app
+  SPRING_FLYWAY_ENABLED: "false"
   DB_POOL_MAX: "10"
   KAFKA_BOOTSTRAP_SERVERS: ""     # MSK IAM bootstrap brokers (port 9098)
   OIDC_ISSUER_URI: ""             # https://<keycloak-host>/realms/fintechbankx
@@ -61,18 +63,39 @@ config:
   OIDC_PSU_ID_CLAIM: customer_id
   DPOP_REPLAY_STORE: database
   DPOP_PUBLIC_BASE_URL: ""        # public Open Finance gateway origin TPPs sign in DPoP htu, e.g. https://<api-gateway-host>; required
-  OUTBOX_RELAY_ENABLED: "true"
+  # Platform default: off until the namespace has MSK egress (networkPolicy.dataSubnetCidrs
+  # with the MSK brokers). Events wait in outbox_event meanwhile.
+  OUTBOX_RELAY_ENABLED: "false"
+  # INTERIM: no account directory yet; the first-party channel's account selection is
+  # accepted and the data services enforce ownership. Use "directory" plus
+  # OPENFINANCE_CONSENT_ACCOUNT_DIRECTORY_URL once the directory exists.
+  OPENFINANCE_CONSENT_ACCOUNT_OWNERSHIP_MODE: trusted-channel
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector.observability.svc.cluster.local:4318/v1/traces
   TRACING_SAMPLING_PROBABILITY: "0.1"
 
 # Credentials synced from AWS Secrets Manager by External Secrets Operator:
-#   <env>/consent-authorization-service/db-app         property password
+#   <env>/consent-authorization-service/db-app         property password (runtime role)
+#   <env>/consent-authorization-service/db-migration   property password (schema owner; migration Job only)
 #   <env>/consent-authorization-service/oidc-client    properties client_id, client_secret
 #   <env>/consent-authorization-service/internal-auth  properties jwt_hmac_secret, username, password
 externalSecret:
   enabled: true
   storeName: aws-secrets-manager
   refreshInterval: 1h
+
+# Flyway as the schema owner in a pre-install/pre-upgrade hook Job
+# (templates/migration-job.yaml); the runtime pods run with SPRING_FLYWAY_ENABLED=false.
+migration:
+  enabled: true
+  ownerRole: consent_authorization_owner
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  resources:
+    requests:
+      cpu: 250m
+      memory: 384Mi
+    limits:
+      memory: 512Mi
 
 networkPolicy:
   enabled: true
@@ -84,8 +107,9 @@ networkPolicy:
     - istio-ingress
     - open-finance
     - payments
-  # Namespace of Prometheus, allowed to scrape 8081 and the sidecar metrics ports.
-  monitoringNamespace: monitoring
+  # Namespace of Prometheus (platform namespace observability), allowed to scrape 8081
+  # and the sidecar metrics ports.
+  monitoringNamespace: observability
   # Namespace of the OpenTelemetry collector (OTLP 4317/4318).
   observabilityNamespace: observability
   # Namespace of istiod (xDS 15012).

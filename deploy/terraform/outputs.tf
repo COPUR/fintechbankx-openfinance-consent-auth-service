@@ -17,6 +17,7 @@ output "secret_names" {
   description = "Secrets Manager paths read by the Helm ExternalSecrets (<env>/consent-authorization-service/*)."
   value = {
     db_app        = aws_secretsmanager_secret.app_database.name
+    db_migration  = aws_secretsmanager_secret.migration_database.name
     oidc_client   = aws_secretsmanager_secret.oidc_client.name
     internal_auth = aws_secretsmanager_secret.internal_auth.name
     db_backfill   = aws_secretsmanager_secret.backfill_database.name

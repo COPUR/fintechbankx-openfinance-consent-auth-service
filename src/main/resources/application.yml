@@ -33,7 +33,7 @@ spring:
         order_inserts: true
         order_updates: true
   # Locally Flyway runs at startup as the datasource user. In Kubernetes the "migrate"
-  # init container applies the migrations as the schema owner (FLYWAY_USER, secret
+  # Helm hook Job applies the migrations as the schema owner (FLYWAY_USER, secret
   # <env>/consent-authorization-service/db-migration) and the runtime container sets
   # SPRING_FLYWAY_ENABLED=false, so it never holds DDL rights or the owner credential.
   flyway:
@@ -146,11 +146,11 @@ openfinance:
       batch-size: 100
       # Longer than delivery.timeout.ms so a send fails on Kafka's own timeout first.
       send-timeout: PT35S
-      # Retryable failures back off exponentially (initial..max) and park a row only
-      # after park-after of continuous failure; non-retryable failures park at once.
+      # ADR-021 decision 4: payload errors park the row and the relay continues; any
+      # other error stops the batch without marking a row, and the relay backs off
+      # exponentially (initial..max). No time limit ever parks a row automatically.
       initial-backoff: PT1S
       max-backoff: PT5M
-      park-after: PT24H
   security:
     oidc:
       # Keycloak realm fintechbankx. Tokens must name this service in aud.

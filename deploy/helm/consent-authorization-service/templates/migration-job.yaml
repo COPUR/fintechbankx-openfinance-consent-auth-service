@@ -1,0 +1,101 @@
+{{- if .Values.migration.enabled }}
+{{- $env := required "environment is required (dev, staging, prod)" .Values.environment }}
+{{- $prefix := printf "%s/%s" $env (include "consent.name" .) }}
+# Schema-owner credential for the migration Job only (<env>/consent-authorization-service/db-migration).
+# A hook, so it exists before the Job on first install; the runtime pods never mount it.
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata:
+  name: {{ include "consent.name" . }}-db-migration
+  namespace: {{ include "consent.namespace" . }}
+  labels:
+    {{- include "consent.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  refreshInterval: {{ .Values.externalSecret.refreshInterval }}
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: {{ .Values.externalSecret.storeName }}
+  target:
+    name: {{ include "consent.name" . }}-db-migration
+    creationPolicy: Owner
+  data:
+    - secretKey: FLYWAY_PASSWORD
+      remoteRef:
+        key: {{ $prefix }}/db-migration
+        property: password
+---
+# Applies the Flyway migrations as the schema owner before the new pods start
+# (DatabaseMigrationCommand). No Istio sidecar: Aurora is outside the mesh, and an
+# app init container's traffic would be captured before Envoy is up. The chart's
+# NetworkPolicy selects this pod too (DNS and 5432 to the data subnets).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "consent.name" . }}-migrate
+  namespace: {{ include "consent.namespace" . }}
+  labels:
+    {{- include "consent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migration
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.migration.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migration.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        {{- include "consent.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: migration
+        sidecar.istio.io/inject: "false"
+    spec:
+      # The chart's ServiceAccount is created after pre-install hooks, and the Job needs
+      # no AWS identity: the namespace default account, without a token.
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: "{{ required "image.repository is required" .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["java", "-cp", "/app/BOOT-INF/classes:/app/BOOT-INF/lib/*",
+                    "com.enterprise.openfinance.consentauthorization.infrastructure.persistence.migration.DatabaseMigrationCommand"]
+          env:
+            - name: DB_URL
+              value: {{ .Values.config.DB_URL | quote }}
+            - name: FLYWAY_USER
+              value: {{ .Values.migration.ownerRole | quote }}
+            - name: DB_RUNTIME_ROLE
+              value: {{ .Values.config.DB_USERNAME | quote }}
+            {{- if .Values.externalSecret.enabled }}
+            - name: FLYWAY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "consent.name" . }}-db-migration
+                  key: FLYWAY_PASSWORD
+            {{- end }}
+          resources:
+            {{- toYaml .Values.migration.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}

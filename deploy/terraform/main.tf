@@ -148,8 +148,15 @@ resource "aws_rds_cluster_instance" "database" {
 # Credential containers. Values are written out of band so Terraform state
 # never holds them:
 #   db-app         {"username", "password"} of role consent_authorization_app,
-#                  owner of schema sc_of_consent_authorization (DBA bootstrap in
-#                  docs/migration/RUNBOOK-EXTRACT-of-consent_authorization.md)
+#                  the RUNTIME role: DML on the service's tables only (granted by
+#                  Flyway R__runtime_role_grants.sql), no DDL
+#   db-migration   {"username", "password"} of role consent_authorization_owner,
+#                  owner of schema sc_of_consent_authorization; used only by the
+#                  Helm pre-install/pre-upgrade migration Job (Flyway). DBA
+#                  bootstrap: db/bootstrap/01_roles_and_schema.sql
+#                  (The platform's aurora-postgresql module creates this container
+#                  for services built on it; this service owns its cluster here and
+#                  microservice-base at ref main does not, so it is declared below.)
 #   oidc-client    {"client_id", "client_secret"} of Keycloak realm fintechbankx
 #                  client svc-of-consent-authorization (identity team)
 #   internal-auth  {"jwt_hmac_secret", "username", "password"} of the internal
@@ -159,6 +166,13 @@ resource "aws_rds_cluster_instance" "database" {
 resource "aws_secretsmanager_secret" "app_database" {
   name                    = "${local.secret_prefix}/db-app"
   description             = "Application database credential for ${local.service_id}"
+  kms_key_id              = aws_kms_key.database.arn
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret" "migration_database" {
+  name                    = "${local.secret_prefix}/db-migration"
+  description             = "Schema owner (Flyway only) credential of ${local.service_id}; not mounted in the service pods"
   kms_key_id              = aws_kms_key.database.arn
   recovery_window_in_days = 7
 }
