@@ -118,10 +118,12 @@ openfinance:
     # DPoP applies by path: /open-finance/v1/** is TPP-only (DPoP); these callers use
     # /api/v1/consents/** with Bearer. Internal services (Keycloak client ids with realm
     # role "service") may read GET /api/v1/consents/{id}; override with
-    # OPENFINANCE_CONSENT_SERVICE_CALLERS (comma-separated). Only the confirmed caller
-    # is listed; initiation, request-to-pay and mandates are added once confirmed.
+    # OPENFINANCE_CONSENT_SERVICE_CALLERS (comma-separated). Only confirmed callers are
+    # listed: bulk orchestration and recurring mandates (mandates #13 binds a mandate to
+    # a PSU-authorised INITIATEVRP consent). Initiation and request-to-pay do not call it.
     service-callers:
       - svc-pay-bulk-orchestration
+      - svc-pay-recurring-mandates
     # How the PSU's account selection is checked at authorization (AccountOwnershipPort):
     #   trusted-channel  INTERIM default: no account directory exists yet; the selection
     #                    made in the authenticated first-party channel is accepted, and

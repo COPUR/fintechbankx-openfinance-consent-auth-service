@@ -19,10 +19,10 @@ paths:
       description: >-
         Minimal view a payment service needs before acting under a consent. The
         token needs realm role service and an azp listed in
-        openfinance.consent.service-callers (by default only
-        svc-pay-bulk-orchestration, the confirmed caller; other payment services are
-        added by configuration once confirmed). Any consent id may be read by these
-        callers.
+        openfinance.consent.service-callers (by default
+        svc-pay-bulk-orchestration and svc-pay-recurring-mandates, the confirmed
+        callers; others are added by configuration once confirmed). Any consent id
+        may be read by these callers.
       operationId: getConsentServiceView
       tags:
         - Service consent check

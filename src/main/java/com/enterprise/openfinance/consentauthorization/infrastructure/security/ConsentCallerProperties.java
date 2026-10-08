@@ -10,7 +10,8 @@ import java.util.List;
  * <ul>
  *   <li>{@code serviceCallers}: Keycloak client ids (azp) of internal services, with
  *       realm role "service", that may read GET /api/v1/consents/{id}. Defaults to
- *       the only confirmed caller, svc-pay-bulk-orchestration; add others by
+ *       the confirmed callers, svc-pay-bulk-orchestration and svc-pay-recurring-mandates
+ *       (binds a mandate to a PSU-authorised INITIATEVRP consent); add others by
  *       configuration once they are confirmed;</li>
  *   <li>{@code firstPartyClients}: FinTechBankX channels acting for a signed-in
  *       customer (list, authorize, revoke their own consents).</li>
@@ -19,7 +20,9 @@ import java.util.List;
 @ConfigurationProperties(prefix = "openfinance.consent")
 public record ConsentCallerProperties(List<String> serviceCallers, List<String> firstPartyClients) {
 
-    public static final List<String> DEFAULT_SERVICE_CALLERS = List.of("svc-pay-bulk-orchestration");
+    public static final List<String> DEFAULT_SERVICE_CALLERS = List.of(
+            "svc-pay-bulk-orchestration",
+            "svc-pay-recurring-mandates");
 
     public static final List<String> DEFAULT_FIRST_PARTY_CLIENTS = List.of("fintechbankx-web", "fintechbankx-mobile");
 
