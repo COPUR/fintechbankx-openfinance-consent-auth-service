@@ -53,6 +53,11 @@ jobs:
             echo "chart must not ship PeerAuthentication/DestinationRule or port exclusions with the MSK profile"
             exit 1
           fi
+          sa="$(echo "$out" | sed -n 's/^ *serviceAccountName: *//p' | head -n 1)"
+          if ! echo "$out" | grep -A1 'name: METRICS_APP_TAG' | grep -q "value: \"$sa\""; then
+            echo "metrics common tag app must equal the service account ($sa)"
+            exit 1
+          fi
 
   terraform:
     name: deploy/terraform

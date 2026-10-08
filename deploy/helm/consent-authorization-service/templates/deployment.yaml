@@ -74,8 +74,12 @@ spec:
             - secretRef:
                 name: {{ include "consent.name" . }}-internal-auth
             {{- end }}
-          {{- if eq .Values.kafka.profile "strimzi" }}
           env:
+            # Common Micrometer tag app = service account, as the platform alerts expect
+            # (outbox_oldest_pending_age_seconds, outbox_send_failures_total).
+            - name: METRICS_APP_TAG
+              value: {{ .Values.serviceAccount.name | quote }}
+          {{- if eq .Values.kafka.profile "strimzi" }}
             - name: KAFKA_TLS_CERT
               valueFrom:
                 secretKeyRef:
