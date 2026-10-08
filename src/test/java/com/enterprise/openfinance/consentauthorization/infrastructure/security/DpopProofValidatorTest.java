@@ -90,6 +90,35 @@ class DpopProofValidatorTest {
     }
 
     @Test
+    void decodesUnreservedPercentEncodingsAndKeepsReservedOnesEncoded() {
+        // RFC 9449 section 4.3 with RFC 3986 section 6.2.2: percent-encoded unreserved
+        // characters equal their literal form; hex digits compare case-insensitively.
+        assertThat(DpopProofValidator.normalize("https://api.example.test/open-finance/v1/consent%73/c%2D1%7e%5F?q=%73#f"))
+                .isEqualTo("https://api.example.test/open-finance/v1/consents/c-1~_");
+        assertThat(DpopProofValidator.normalize("https://api.example.test/a%2fb%c3%a9"))
+                .isEqualTo("https://api.example.test/a%2Fb%C3%A9");
+        assertThat(DpopProofValidator.normalize("https://api.example.test/a%2Fb"))
+                .isNotEqualTo(DpopProofValidator.normalize("https://api.example.test/a/b"));
+    }
+
+    @Test
+    void acceptsAProofWhoseHtuEncodesUnreservedCharactersOfTheRequestPath() {
+        String jkt = DpopTestSupport.thumbprint();
+        assertThatCode(() -> validator.validate(proof("POST", URL.replace("consents", "consent%73"), TOKEN, NOW, "n1"),
+                "POST", URL, TOKEN, jkt)).doesNotThrowAnyException();
+        assertThatCode(() -> validator.validate(proof("POST", URL, TOKEN, NOW, "n2"),
+                "POST", URL.replace("consents", "c%6Fnsents"), TOKEN, jkt)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void malformedUrisNeverMatchEachOther() {
+        String jkt = DpopTestSupport.thumbprint();
+        String malformed = "https://api.example.test/open-finance/v1/consents/%zz";
+        assertThatThrownBy(() -> validator.validate(proof("POST", malformed, TOKEN, NOW, "m1"), "POST", malformed, TOKEN, jkt))
+                .hasMessageContaining("htu");
+    }
+
+    @Test
     void inMemoryReplayStoreForgetsExpiredProofs() {
         replayStore.markUsed("old", NOW.minusSeconds(1));
         replayStore.markUsed("new", NOW.plusSeconds(60));
