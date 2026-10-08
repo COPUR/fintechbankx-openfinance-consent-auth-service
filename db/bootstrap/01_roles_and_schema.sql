@@ -23,9 +23,11 @@ SELECT format('CREATE ROLE %I LOGIN', :'owner_role')
 SELECT format('CREATE ROLE %I LOGIN', :'runtime_role')
  WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'runtime_role') \gexec
 
--- RDS: the admin must be a member of the owner role to create its schema.
+-- RDS: the admin must be able to SET ROLE to the owner to create its schema. On
+-- PostgreSQL 16 the creating admin already holds ADMIN on the new role (so it counts
+-- as MEMBER) but not SET, so check SET.
 SELECT format('GRANT %I TO current_user', :'owner_role')
- WHERE NOT pg_has_role(current_user, :'owner_role', 'MEMBER') \gexec
+ WHERE NOT pg_has_role(current_user, :'owner_role', 'SET') \gexec
 
 SELECT format('GRANT CONNECT ON DATABASE %I TO %I, %I', :'db_name', :'owner_role', :'runtime_role') \gexec
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;

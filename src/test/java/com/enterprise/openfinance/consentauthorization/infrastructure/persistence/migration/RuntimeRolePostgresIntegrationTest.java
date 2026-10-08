@@ -52,6 +52,15 @@ class RuntimeRolePostgresIntegrationTest {
             // db/bootstrap/01_roles_and_schema.sql, inlined for JDBC.
             sql.execute("CREATE ROLE " + OWNER + " LOGIN PASSWORD '" + OWNER_SECRET + "'");
             sql.execute("CREATE ROLE " + RUNTIME + " LOGIN PASSWORD '" + RUNTIME_SECRET + "'");
+            // As 01_roles_and_schema.sql does for RDS: a non-superuser admin (CREATEDB and
+            // CREATEROLE) must be able to SET ROLE to the owner to create its schema. On
+            // PostgreSQL 16 the creator already holds ADMIN on the new role (so it counts as
+            // MEMBER) but not SET, hence the SET check.
+            ResultSet member = sql.executeQuery("select pg_has_role(current_user, '" + OWNER + "', 'SET')");
+            member.next();
+            if (!member.getBoolean(1)) {
+                sql.execute("GRANT " + OWNER + " TO current_user");
+            }
             sql.execute("GRANT CONNECT ON DATABASE " + DATABASE + " TO " + OWNER + ", " + RUNTIME);
         }
         databaseUrl = adminUrl.replaceFirst("/[^/?]+(\\?|$)", "/" + DATABASE + "$1");
