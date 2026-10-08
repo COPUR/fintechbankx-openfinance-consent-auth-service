@@ -1,0 +1,42 @@
+{{- if and .Values.networkPolicy.enabled .Values.migration.enabled }}
+{{- $np := .Values.networkPolicy }}
+# The Flyway migration Job pod (component=db-migration) is not selected by the service
+# NetworkPolicy. A hook like the Job, so it exists before the Job on first install:
+# no ingress, egress to DNS and to Aurora (5432) in the data subnets only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "consent.name" . }}-db-migration
+  namespace: {{ include "consent.namespace" . }}
+  labels:
+    {{- include "consent.migrationLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "consent.migrationSelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        {{- range $np.dataSubnetCidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - port: 5432
+          protocol: TCP
+{{- end }}

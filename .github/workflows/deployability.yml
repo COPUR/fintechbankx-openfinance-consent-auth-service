@@ -65,6 +65,31 @@ jobs:
             exit 1
           fi
           sa="$(echo "$out" | sed -n 's/^ *serviceAccountName: *//p' | head -n 1)"
+          # cicd-templates 335a345: app pods carry component=service and every selector
+          # includes it; the Flyway Job pod carries name=<service account> (the mesh grants
+          # Aurora egress on it) and component=db-migration, so nothing selects it.
+          np="--set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
+          base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t $np"
+          block() { awk -v start="$1" -v ind="$2" '$0 ~ "^"start"$" {f=1; next} f && $0 !~ "^"ind {f=0} f'; }
+          for t in "service.yaml|  selector:|    " "deployment.yaml|    matchLabels:|      " \
+                   "pdb.yaml|    matchLabels:|      " "networkpolicy.yaml|    matchLabels:|      "; do
+            IFS='|' read -r file start ind <<< "$t"
+            sel="$(helm template ci "$chart" $base --show-only "templates/$file" | block "$start" "$ind")"
+            echo "$sel" | grep -q 'app.kubernetes.io/component: service' \
+              || { echo "$file selector must include app.kubernetes.io/component=service"; exit 1; }
+          done
+          spread="$(echo "$out" | awk '/topologySpreadConstraints:/{f=1} f&&/component:/{print; exit}')"
+          echo "$spread" | grep -q 'app.kubernetes.io/component: service' \
+            || { echo "topology spread must select component=service"; exit 1; }
+          job="$(helm template ci "$chart" $base --show-only templates/migration-job.yaml | awk '/^kind: Job/{j=1} j')"
+          podlabels="$(echo "$job" | block "      labels:" "        ")"
+          echo "$podlabels" | grep -qx '        app.kubernetes.io/component: db-migration' \
+            || { echo "migration Job pod must carry app.kubernetes.io/component=db-migration"; exit 1; }
+          echo "$podlabels" | grep -qx "        app.kubernetes.io/name: $sa" \
+            || { echo "migration Job pod must carry app.kubernetes.io/name=$sa"; exit 1; }
+          if echo "$podlabels" | grep -q 'component: service'; then echo "migration Job pod must not carry component=service"; exit 1; fi
+          echo "$job" | block "  labels:" "    " | grep -qx '    app.kubernetes.io/component: db-migration' \
+            || { echo "migration Job must carry app.kubernetes.io/component=db-migration"; exit 1; }
           if ! echo "$out" | grep -A1 'name: METRICS_APP_TAG' | grep -q "value: \"$sa\""; then
             echo "metrics common tag app must equal the service account ($sa)"
             exit 1

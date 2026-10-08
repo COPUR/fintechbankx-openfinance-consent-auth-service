@@ -9,7 +9,7 @@ metadata:
   name: {{ include "consent.name" . }}-db-migration
   namespace: {{ include "consent.namespace" . }}
   labels:
-    {{- include "consent.labels" . | nindent 4 }}
+    {{- include "consent.migrationLabels" . | nindent 4 }}
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "-10"
@@ -29,17 +29,18 @@ spec:
         property: password
 ---
 # Applies the Flyway migrations as the schema owner before the new pods start
-# (DatabaseMigrationCommand). No Istio sidecar: Aurora is outside the mesh, and an
-# app init container's traffic would be captured before Envoy is up. The chart's
-# NetworkPolicy selects this pod too (DNS and 5432 to the data subnets).
+# (DatabaseMigrationCommand). The pod runs in the mesh's namespace under its policies,
+# without a sidecar (a hook Job would otherwise wait on Envoy to exit); the mesh grants
+# Aurora egress on app.kubernetes.io/name=<service account>. Labels: name=<service
+# account>, component=db-migration, so the Service, PDB and the service NetworkPolicy
+# never select it; networkpolicy-migration.yaml limits it to DNS and 5432.
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ include "consent.name" . }}-migrate
   namespace: {{ include "consent.namespace" . }}
   labels:
-    {{- include "consent.labels" . | nindent 4 }}
-    app.kubernetes.io/component: migration
+    {{- include "consent.migrationLabels" . | nindent 4 }}
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "0"
@@ -51,8 +52,8 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "consent.selectorLabels" . | nindent 8 }}
-        app.kubernetes.io/component: migration
+        {{- include "consent.migrationSelectorLabels" . | nindent 8 }}
+        fintechbankx.io/service-id: {{ .Values.serviceId }}
         sidecar.istio.io/inject: "false"
     spec:
       # The chart's ServiceAccount is created after pre-install hooks, and the Job needs
