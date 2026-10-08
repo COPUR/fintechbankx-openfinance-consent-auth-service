@@ -24,17 +24,20 @@ import java.util.Map;
  * cnf.jkt and come with a valid proof for this request. DPoP applies by path, not
  * by caller, so there are no role or client exemptions; /api/v1/** is not
  * filtered. Runs after bearer-token authentication; not a Spring bean so that it
- * only joins the consent API filter chain.
+ * only joins the consent API filter chain. The expected htu is the configured public
+ * base URL plus the request path, never a URL rebuilt from Host or X-Forwarded-*.
  */
 public class DpopProofFilter extends OncePerRequestFilter {
 
     private final DpopProofValidator validator;
     static final String DPOP_PATH_PREFIX = "/open-finance/";
 
+    private final DpopProperties properties;
     private final ObjectMapper objectMapper;
 
-    public DpopProofFilter(DpopProofValidator validator, ObjectMapper objectMapper) {
+    public DpopProofFilter(DpopProofValidator validator, DpopProperties properties, ObjectMapper objectMapper) {
         this.validator = validator;
+        this.properties = properties;
         this.objectMapper = objectMapper;
     }
 
@@ -61,7 +64,7 @@ public class DpopProofFilter extends OncePerRequestFilter {
             if (proofs.size() != 1 || proofs.getFirst().isBlank()) {
                 throw new DpopValidationException("exactly one DPoP proof header is required");
             }
-            validator.validate(proofs.getFirst(), request.getMethod(), request.getRequestURL().toString(),
+            validator.validate(proofs.getFirst(), request.getMethod(), properties.expectedHtu(request.getRequestURI()),
                     token.getTokenValue(), boundKeyThumbprint(token));
         } catch (DpopValidationException e) {
             reject(request, response, e.getMessage());

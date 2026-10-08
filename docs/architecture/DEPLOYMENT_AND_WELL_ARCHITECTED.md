@@ -43,7 +43,7 @@ first-party channels ──────── mesh ──▶ /api/v1/consents (B
 - The container image has not been built here (no Docker daemon); CI `deploy/container-image` is the proof. `terraform fmt -check` and `terraform validate` pass locally (aws provider 5.80 from a mirror).
 - Topics `evt.of.consent.*.v1` and the Keycloak client `svc-of-consent-authorization` (with the `customer-id` client scope) must exist on the platform before the relay is enabled.
 - Secret values for `db-app`, `db-backfill`, `oidc-client` and `internal-auth` are written out of band; Terraform creates only the containers.
-- DPoP `htu` is checked against the request URL as rebuilt from `X-Forwarded-*` (`forward-headers-strategy: framework`); the ingress must overwrite, not pass through, client-supplied forwarded headers. The service builds no absolute links from them.
+- DPoP `htu` is checked against `DPOP_PUBLIC_BASE_URL` (the public gateway origin, set per environment in the chart's `config`) plus the request path. Host and `X-Forwarded-*` headers are not trusted (`forward-headers-strategy: none`), so a client cannot choose the URL a proof is valid for. The service refuses to start if `DPOP_PUBLIC_BASE_URL` is set but empty.
 - `LoginAttemptGuard` of the internal JWT endpoints is in memory per replica.
 - `/oauth2/authorize` does not itself authenticate the PSU (inherited from the monolith); it relies on the consent having been authorized through `/api/v1`.
 - The MSK policy is inline until the platform `msk-client-access` module is released; `microservice-base` is referenced at `ref=main`.

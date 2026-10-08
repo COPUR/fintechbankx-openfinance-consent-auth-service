@@ -86,7 +86,7 @@ public class ConsentApiSecurityConfiguration {
                         .authenticationEntryPoint(unauthorized(objectMapper))
                         .jwt(jwt -> jwt.decoder(jwtDecoder).jwtAuthenticationConverter(realmRoleConverter())));
         if (dpopProperties.enabled()) {
-            http.addFilterAfter(new DpopProofFilter(dpopProofValidator, objectMapper),
+            http.addFilterAfter(new DpopProofFilter(dpopProofValidator, dpopProperties, objectMapper),
                     BearerTokenAuthenticationFilter.class);
         }
         return http.build();

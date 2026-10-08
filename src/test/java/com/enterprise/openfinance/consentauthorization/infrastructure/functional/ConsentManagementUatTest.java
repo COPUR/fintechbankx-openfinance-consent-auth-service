@@ -48,10 +48,14 @@ import static org.hamcrest.Matchers.notNullValue;
                 "openfinance.consent.persistence.mode=inmemory",
                 "openfinance.outbox.enabled=false",
                 "openfinance.internal.tokens.storage=memory",
-                "openfinance.internal.secrets.storage=memory"
+                "openfinance.internal.secrets.storage=memory",
+                // TPPs sign the gateway origin, not the pod address.
+                "openfinance.security.dpop.public-base-url=" + ConsentManagementUatTest.PUBLIC_BASE_URL
         }
 )
 class ConsentManagementUatTest {
+
+    static final String PUBLIC_BASE_URL = "https://api.uat.example";
 
     private static final Instant INITIAL_TIME = Instant.parse("2026-02-09T10:00:00Z");
 
@@ -251,7 +255,7 @@ class ConsentManagementUatTest {
     }
 
     private RequestSpecification tpp(String token, String method, String path) {
-        String proof = DpopTestSupport.proof(DpopTestSupport.holderKey(), method, "http://localhost:" + port + path,
+        String proof = DpopTestSupport.proof(DpopTestSupport.holderKey(), method, PUBLIC_BASE_URL + path,
                 token, mutableClock.instant(), UUID.randomUUID().toString());
         return given()
                 .contentType("application/json")

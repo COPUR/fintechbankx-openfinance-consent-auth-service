@@ -30,3 +30,5 @@ openfinance:
   security:
     dpop:
       replay-store: memory
+      # MockMvc requests are http://localhost/...
+      public-base-url: http://localhost

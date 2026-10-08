@@ -74,6 +74,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = {
         "openfinance.outbox.relay.enabled=false",
         "openfinance.security.dpop.replay-store=database",
+        "openfinance.security.dpop.public-base-url=http://localhost",
         "openfinance.internal.security.jwt-hmac-secret=0123456789abcdef0123456789abcdef" // gitleaks:allow (test-only HMAC fixture)
 })
 @AutoConfigureMockMvc

@@ -60,6 +60,7 @@ config:
   OIDC_AUDIENCE: svc-of-consent-authorization
   OIDC_PSU_ID_CLAIM: customer_id
   DPOP_REPLAY_STORE: database
+  DPOP_PUBLIC_BASE_URL: ""        # public Open Finance gateway origin TPPs sign in DPoP htu, e.g. https://<api-gateway-host>; required
   OUTBOX_RELAY_ENABLED: "true"
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector.observability.svc.cluster.local:4318/v1/traces
   TRACING_SAMPLING_PROBABILITY: "0.1"

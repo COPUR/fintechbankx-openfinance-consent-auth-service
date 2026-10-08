@@ -15,4 +15,5 @@ resources:
 topologySpread:
   maxSkew: 2
 config:
+  DPOP_PUBLIC_BASE_URL: https://api.dev.fintechbankx.example   # placeholder; set to the dev gateway origin
   TRACING_SAMPLING_PROBABILITY: "1.0"
