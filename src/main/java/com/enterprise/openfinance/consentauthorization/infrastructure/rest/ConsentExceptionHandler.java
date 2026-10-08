@@ -8,12 +8,20 @@ import com.enterprise.openfinance.consentauthorization.infrastructure.rest.dto.O
 import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.exception.InternalAuthenticationException;
 import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.exception.InternalTokenUnauthorizedException;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.ConstraintViolationException;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingRequestHeaderException;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+import java.util.stream.Collectors;
 
 @RestControllerAdvice
 public class ConsentExceptionHandler {
@@ -23,6 +31,60 @@ public class ConsentExceptionHandler {
                                                           HttpServletRequest request) {
         return ResponseEntity.badRequest()
                 .body(ErrorResponse.of("INVALID_REQUEST", exception.getMessage(), interactionId(request)));
+    }
+
+    /**
+     * Malformed requests (bean validation, unreadable body, missing header, wrong
+     * parameter type) are 400 with the standard error body. Messages name the field,
+     * header or parameter only and never echo the submitted value.
+     */
+    @ExceptionHandler({
+            MethodArgumentNotValidException.class,
+            HandlerMethodValidationException.class,
+            ConstraintViolationException.class,
+            HttpMessageNotReadableException.class,
+            MissingRequestHeaderException.class,
+            MethodArgumentTypeMismatchException.class
+    })
+    public ResponseEntity<ErrorResponse> handleInvalidRequest(Exception exception, HttpServletRequest request) {
+        return ResponseEntity.badRequest()
+                .body(ErrorResponse.of("INVALID_REQUEST", invalidRequestMessage(exception), interactionId(request)));
+    }
+
+    private static String invalidRequestMessage(Exception exception) {
+        if (exception instanceof MethodArgumentNotValidException invalid) {
+            return invalid.getBindingResult().getFieldErrors().stream()
+                    .map(error -> error.getField() + ": " + error.getDefaultMessage())
+                    .sorted()
+                    .collect(Collectors.joining("; "));
+        }
+        if (exception instanceof HandlerMethodValidationException invalid) {
+            return invalid.getAllValidationResults().stream()
+                    .map(result -> result.getMethodParameter().getParameterName() + ": "
+                            + result.getResolvableErrors().stream()
+                                    .map(error -> error.getDefaultMessage())
+                                    .collect(Collectors.joining(", ")))
+                    .sorted()
+                    .collect(Collectors.joining("; "));
+        }
+        if (exception instanceof ConstraintViolationException invalid) {
+            return invalid.getConstraintViolations().stream()
+                    .map(violation -> lastNode(violation.getPropertyPath().toString()) + ": " + violation.getMessage())
+                    .sorted()
+                    .collect(Collectors.joining("; "));
+        }
+        if (exception instanceof MissingRequestHeaderException missing) {
+            return "required header " + missing.getHeaderName() + " is missing";
+        }
+        if (exception instanceof MethodArgumentTypeMismatchException mismatch) {
+            return "parameter " + mismatch.getName() + " has an invalid value";
+        }
+        return "request body is missing or malformed";
+    }
+
+    private static String lastNode(String path) {
+        int dot = path.lastIndexOf('.');
+        return dot < 0 ? path : path.substring(dot + 1);
     }
 
     @ExceptionHandler(IllegalStateException.class)

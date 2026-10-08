@@ -49,7 +49,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ConsentResponse'
         '400':
-          description: Invalid consent request
+          description: Invalid consent request (missing or blank field, malformed body, scope or lifetime rejected)
           content:
             application/json:
               schema:
@@ -79,6 +79,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/ConsentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
   /consents/{ConsentId}:
     get:
       summary: Retrieve consent
@@ -103,6 +105,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConsentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '404':
           description: Consent not found
   /consents/{ConsentId}/authorize:
@@ -133,6 +137,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConsentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '403':
           description: A TPP may not authorize consents
           content:
@@ -171,9 +177,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConsentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '404':
           description: Consent not found
 components:
+  responses:
+    BadRequest:
+      description: >-
+        Malformed request: a required field, header or parameter is missing or blank,
+        the body is not valid JSON, or a value has the wrong type. The message names
+        the field, header or parameter only, never the submitted value.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
   parameters:
     Authorization:
       name: Authorization

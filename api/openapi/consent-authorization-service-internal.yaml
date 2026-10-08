@@ -38,6 +38,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConsentServiceView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           description: Missing or invalid token (including a token for another audience)
           content:
@@ -77,6 +79,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/ConsentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '403':
           description: Caller is not a first-party channel
           content:
@@ -180,6 +184,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConsentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '403':
           description: Caller is not a first-party channel acting for the owning customer
           content:
@@ -189,6 +195,16 @@ paths:
         '404':
           description: Consent not found or not the customer's
 components:
+  responses:
+    BadRequest:
+      description: >-
+        Malformed request: a required field, header or parameter is missing or blank,
+        the body is not valid JSON, or a value has the wrong type. The message names
+        the field, header or parameter only, never the submitted value.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
   parameters:
     ConsentId:
       name: ConsentId
