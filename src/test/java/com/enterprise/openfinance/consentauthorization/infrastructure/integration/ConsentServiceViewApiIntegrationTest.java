@@ -60,7 +60,8 @@ class ConsentServiceViewApiIntegrationTest {
     @Test
     void allowListedPaymentServiceGetsTheMinimalViewOfAnAuthorizedConsent() throws Exception {
         String consentId = createConsent("CUST-SV-1");
-        mockMvc.perform(post("/api/v1/consents/{id}/authorize", consentId).with(bearer("psu.CUST-SV-1")))
+        mockMvc.perform(post("/api/v1/consents/{id}/authorize", consentId).with(bearer("psu.CUST-SV-1"))
+                        .contentType("application/json").content("{\"accountIds\":[\"ACC-SV-1\"]}"))
                 .andExpect(status().isOk());
 
         mockMvc.perform(get("/api/v1/consents/{id}", consentId).with(bearer(BULK_PAYMENTS)))
@@ -81,10 +82,20 @@ class ConsentServiceViewApiIntegrationTest {
     void pendingConsentIsNotUsable() throws Exception {
         String consentId = createConsent("CUST-SV-2");
 
-        mockMvc.perform(get("/api/v1/consents/{id}", consentId).with(bearer("svc.svc-pay-recurring-mandates")))
+        mockMvc.perform(get("/api/v1/consents/{id}", consentId).with(bearer(BULK_PAYMENTS)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("PENDING"))
                 .andExpect(jsonPath("$.usable").value(false));
+    }
+
+    @Test
+    void paymentServicesNotYetConfirmedAreNotOnTheDefaultAllowList() throws Exception {
+        String consentId = createConsent("CUST-SV-4");
+
+        for (String unconfirmed : new String[] {"svc-pay-recurring-mandates", "svc-pay-initiation-settlement", "svc-pay-request-to-pay"}) {
+            mockMvc.perform(get("/api/v1/consents/{id}", consentId).with(bearer("svc." + unconfirmed)))
+                    .andExpect(status().isForbidden());
+        }
     }
 
     @Test

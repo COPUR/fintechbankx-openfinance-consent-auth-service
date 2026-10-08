@@ -18,17 +18,30 @@ public interface SpringDataOutboxRepository extends JpaRepository<OutboxEventJpa
     @Query(value = "select pg_try_advisory_xact_lock(:key)", nativeQuery = true)
     boolean tryRelayLock(@Param("key") long key);
 
+    /**
+     * Pending rows that are due, in insertion order, skipping every row whose consent
+     * has an earlier row that is parked or waiting for a retry, so one consent's
+     * events are never published out of order and other consents are not held up.
+     */
     @Query(value = """
-        select * from outbox_event
-        where published_at is null
-        order by created_seq
+        select * from outbox_event o
+        where o.status = 'PENDING'
+          and (o.next_attempt_at is null or o.next_attempt_at <= :now)
+          and not exists (
+                select 1 from outbox_event e
+                where e.aggregate_id = o.aggregate_id
+                  and e.created_seq < o.created_seq
+                  and (e.status = 'PARKED' or (e.status = 'PENDING' and e.next_attempt_at > :now)))
+        order by o.created_seq
         limit :batchSize
         """, nativeQuery = true)
-    List<OutboxEventJpaEntity> findUnpublishedBatch(@Param("batchSize") int batchSize);
+    List<OutboxEventJpaEntity> findRelayableBatch(@Param("now") Instant now, @Param("batchSize") int batchSize);
 
     @Modifying
     @Query("delete from OutboxEventJpaEntity e where e.publishedAt < :before")
     int deletePublishedBefore(@Param("before") Instant before);
 
     long countByPublishedAtIsNull();
+
+    long countByStatus(String status);
 }

@@ -1,0 +1,110 @@
+package com.enterprise.openfinance.consentauthorization.infrastructure.account;
+
+import com.enterprise.openfinance.consentauthorization.domain.exception.AccountDirectoryUnavailableException;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/** Real HTTP against a local stub directory: 200 owned, 404 not owned, anything else fails closed. */
+class DirectoryAccountOwnershipAdapterTest {
+
+    private HttpServer server;
+    private final List<String> paths = new CopyOnWriteArrayList<>();
+    private volatile int status = 200;
+    private volatile long delayMillis = 0;
+
+    @BeforeEach
+    void start() throws IOException {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            paths.add(exchange.getRequestURI().getRawPath());
+            try {
+                Thread.sleep(delayMillis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.sendResponseHeaders(status, -1);
+            exchange.close();
+        });
+        server.start();
+    }
+
+    @AfterEach
+    void stop() {
+        server.stop(0);
+    }
+
+    private DirectoryAccountOwnershipAdapter adapter(Duration timeout) {
+        return new DirectoryAccountOwnershipAdapter(HttpClient.newHttpClient(),
+                URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/account-directory/"), timeout);
+    }
+
+    @Test
+    void ownedWhenTheDirectoryAnswers200AndTheIdsArePathEncoded() {
+        status = 200;
+
+        assertThat(adapter(Duration.ofSeconds(2)).isOwnedBy("CUST 1", "ACC/1")).isTrue();
+        assertThat(paths).containsExactly("/account-directory/customers/CUST%201/accounts/ACC%2F1");
+    }
+
+    @Test
+    void notOwnedWhenTheDirectoryAnswers404() {
+        status = 404;
+
+        assertThat(adapter(Duration.ofSeconds(2)).isOwnedBy("CUST-1", "ACC-9")).isFalse();
+    }
+
+    @Test
+    void anyOtherAnswerFailsClosed() {
+        status = 500;
+
+        assertThatThrownBy(() -> adapter(Duration.ofSeconds(2)).isOwnedBy("CUST-1", "ACC-1"))
+                .isInstanceOf(AccountDirectoryUnavailableException.class)
+                .hasMessage("account directory answered HTTP 500");
+    }
+
+    @Test
+    void aTimeoutFailsClosed() {
+        delayMillis = 1500;
+
+        assertThatThrownBy(() -> adapter(Duration.ofMillis(200)).isOwnedBy("CUST-1", "ACC-1"))
+                .isInstanceOf(AccountDirectoryUnavailableException.class)
+                .hasMessage("account directory unreachable");
+    }
+
+    @Test
+    void anUnreachableDirectoryFailsClosed() {
+        server.stop(0);
+
+        assertThatThrownBy(() -> adapter(Duration.ofMillis(500)).isOwnedBy("CUST-1", "ACC-1"))
+                .isInstanceOf(AccountDirectoryUnavailableException.class);
+    }
+
+    @Test
+    void directoryModeNeedsABaseUrl() {
+        assertThatThrownBy(() -> new DirectoryAccountOwnershipAdapter(HttpClient.newHttpClient(), null, Duration.ofSeconds(1)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("directory.base-url is required");
+    }
+
+    @Test
+    void trustedChannelAcceptsTheFirstPartySelectionButNeverABlankId() {
+        TrustedChannelAccountOwnershipAdapter trusted = new TrustedChannelAccountOwnershipAdapter();
+
+        assertThat(trusted.isOwnedBy("CUST-1", "ACC-1")).isTrue();
+        assertThat(trusted.isOwnedBy("CUST-1", " ")).isFalse();
+        assertThat(trusted.isOwnedBy(null, "ACC-1")).isFalse();
+    }
+}

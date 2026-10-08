@@ -97,6 +97,8 @@ class ConsentManagementUatTest {
         String consentId = created.jsonPath().getString("consentId");
 
         psu("CUST-UAT-1001")
+                .contentType("application/json")
+                .body("{\"accountIds\":[\"ACC-UAT-1\"]}")
                 .when()
                 .post("/api/v1/consents/{consentId}/authorize", consentId)
                 .then()
@@ -168,6 +170,8 @@ class ConsentManagementUatTest {
         mutableClock.setInstant(mutableClock.instant().plus(31, ChronoUnit.SECONDS));
 
         psu("CUST-UAT-1003")
+                .contentType("application/json")
+                .body("{\"accountIds\":[\"ACC-UAT-1\"]}")
                 .when()
                 .post("/api/v1/consents/{consentId}/authorize", consentId)
                 .then()
@@ -206,6 +210,8 @@ class ConsentManagementUatTest {
         String consentId = created.jsonPath().getString("consentId");
 
         psu("CUST-UAT-PKCE")
+                .contentType("application/json")
+                .body("{\"accountIds\":[\"ACC-UAT-1\"]}")
                 .when()
                 .post("/api/v1/consents/{consentId}/authorize", consentId)
                 .then()

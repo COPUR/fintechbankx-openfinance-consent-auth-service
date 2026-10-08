@@ -65,7 +65,8 @@ class ConsentManagementApiIntegrationTest {
     void shouldCreateAuthorizeListAndRevokeConsentViaApi() throws Exception {
         String consentId = createConsent(TPP, "TPP-IT-01", CUSTOMER_ID);
 
-        mockMvc.perform(post("/api/v1/consents/{consentId}/authorize", consentId).with(bearer(PSU)))
+        mockMvc.perform(post("/api/v1/consents/{consentId}/authorize", consentId).with(bearer(PSU))
+                        .contentType("application/json").content("{\"accountIds\":[\"ACC-IT-1\"]}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("AUTHORIZED"))
                 .andExpect(jsonPath("$.active").value(true));

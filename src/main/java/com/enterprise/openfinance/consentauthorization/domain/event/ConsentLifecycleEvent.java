@@ -12,6 +12,8 @@ import java.util.UUID;
  * Past-tense fact about a consent, raised after the consent was saved so that
  * {@code aggregateVersion} is the persisted version. Carries ids and facts only:
  * no names, no raw account numbers and no revocation free text.
+ * {@code accountIds} are the accounts the PSU selected when authorizing (never the
+ * TPP's request); empty means no account access.
  */
 public record ConsentLifecycleEvent(
         UUID eventId,

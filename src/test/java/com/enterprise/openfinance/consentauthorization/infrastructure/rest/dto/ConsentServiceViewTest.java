@@ -46,7 +46,7 @@ class ConsentServiceViewTest {
     private static Consent consent(ConsentStatus status) {
         Instant authorizedAt = status == ConsentStatus.PENDING ? null : CREATED.plusSeconds(10);
         Instant revokedAt = status == ConsentStatus.REVOKED ? CREATED.plusSeconds(20) : null;
-        return Consent.restore("CONSENT-1", "CUST-1", "TPP-1", Set.of("READBALANCES", "READACCOUNTS"),
+        return Consent.restore("CONSENT-1", "CUST-1", "TPP-1", Set.of("READBALANCES", "READACCOUNTS"), Set.of(),
                 Set.of("ACC-2", "ACC-1"), "PFM", CREATED, EXPIRES, status, authorizedAt, revokedAt,
                 revokedAt == null ? null : "customer request", 3);
     }

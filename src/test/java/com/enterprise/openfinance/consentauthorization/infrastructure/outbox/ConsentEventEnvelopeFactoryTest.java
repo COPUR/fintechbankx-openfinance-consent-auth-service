@@ -22,7 +22,7 @@ class ConsentEventEnvelopeFactoryTest {
     @Test
     void shouldWriteTheSharedConsentContractWithoutRevocationText() throws Exception {
         Consent consent = Consent.restore("CONSENT-42", "CUST-42", "TPP-42",
-                Set.of("READBALANCES", "READACCOUNTS"), Set.of("ACC-2", "ACC-1"), "Budgeting",
+                Set.of("READBALANCES", "READACCOUNTS"), Set.of(), Set.of("ACC-2", "ACC-1"), "Budgeting",
                 CREATED, CREATED.plusSeconds(86_400), ConsentStatus.REVOKED,
                 CREATED.plusSeconds(60), CREATED.plusSeconds(3_600), "customer moved bank, call 0501234567", 2L);
         ConsentLifecycleEvent event = ConsentLifecycleEvent.from(consent, ConsentEventType.REVOKED, CREATED.plusSeconds(3_600));
@@ -61,7 +61,7 @@ class ConsentEventEnvelopeFactoryTest {
 
     @Test
     void shouldWriteNullTimestampsForAPendingConsent() throws Exception {
-        Consent consent = Consent.restore("CONSENT-43", "CUST-43", "TPP-43", Set.of("READACCOUNTS"), Set.of(), "PFM",
+        Consent consent = Consent.restore("CONSENT-43", "CUST-43", "TPP-43", Set.of("READACCOUNTS"), Set.of(), Set.of(), "PFM",
                 CREATED, CREATED.plusSeconds(600), ConsentStatus.PENDING, null, null, null, 0L);
         OutboxEventJpaEntity row = factory.toOutboxRow(
                 ConsentLifecycleEvent.from(consent, ConsentEventType.CREATED, CREATED), "corr", null);

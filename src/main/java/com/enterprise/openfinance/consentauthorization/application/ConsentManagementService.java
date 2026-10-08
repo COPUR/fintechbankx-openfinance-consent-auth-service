@@ -1,11 +1,13 @@
 package com.enterprise.openfinance.consentauthorization.application;
 
+import com.enterprise.openfinance.consentauthorization.domain.command.AuthorizeConsentCommand;
 import com.enterprise.openfinance.consentauthorization.domain.command.CreateConsentCommand;
 import com.enterprise.openfinance.consentauthorization.domain.event.ConsentEventType;
 import com.enterprise.openfinance.consentauthorization.domain.event.ConsentLifecycleEvent;
 import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
 import com.enterprise.openfinance.consentauthorization.domain.model.ConsentStatus;
 import com.enterprise.openfinance.consentauthorization.domain.port.in.ConsentManagementUseCase;
+import com.enterprise.openfinance.consentauthorization.domain.port.out.AccountOwnershipPort;
 import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentEventPort;
 import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentStore;
 import org.springframework.stereotype.Service;
@@ -23,11 +25,14 @@ public class ConsentManagementService implements ConsentManagementUseCase {
 
     private final ConsentStore consentStore;
     private final ConsentEventPort consentEventPort;
+    private final AccountOwnershipPort accountOwnership;
     private final Clock clock;
 
-    public ConsentManagementService(ConsentStore consentStore, ConsentEventPort consentEventPort, Clock clock) {
+    public ConsentManagementService(ConsentStore consentStore, ConsentEventPort consentEventPort,
+                                    AccountOwnershipPort accountOwnership, Clock clock) {
         this.consentStore = consentStore;
         this.consentEventPort = consentEventPort;
+        this.accountOwnership = accountOwnership;
         this.clock = clock;
     }
 
@@ -53,12 +58,12 @@ public class ConsentManagementService implements ConsentManagementUseCase {
 
     @Override
     @Transactional(noRollbackFor = IllegalStateException.class)
-    public Optional<Consent> authorizeConsent(String consentId) {
-        return consentStore.findById(consentId)
+    public Optional<Consent> authorizeConsent(AuthorizeConsentCommand command) {
+        return consentStore.findById(command.consentId())
                 .map(consent -> {
                     ConsentStatus previousStatus = consent.getStatus();
                     try {
-                        consent.authorize(Instant.now(clock));
+                        consent.authorize(command.selectedAccountIds(), accountOwnership, Instant.now(clock));
                         Consent saved = consentStore.save(consent);
                         if (previousStatus != saved.getStatus()) {
                             publish(saved, ConsentEventType.AUTHORIZED, saved.getAuthorizedAt());

@@ -1,5 +1,6 @@
 package com.enterprise.openfinance.consentauthorization.infrastructure.persistence;
 
+import com.enterprise.openfinance.consentauthorization.domain.command.AuthorizeConsentCommand;
 import com.enterprise.openfinance.consentauthorization.domain.command.AuthorizeWithPkceCommand;
 import com.enterprise.openfinance.consentauthorization.domain.command.CreateConsentCommand;
 import com.enterprise.openfinance.consentauthorization.domain.command.ExchangeAuthorizationCodeCommand;
@@ -53,7 +54,7 @@ class ConsentPersistenceH2IntegrationTest {
     void consentLifecycleIsPersistedWithAccountsVersionsAndOutboxRows() {
         Consent created = consents.createConsent(new CreateConsentCommand(
                 "CUST-H2", "TPP-H2", Set.of("ReadAccounts"), Set.of("ACC-H2"), "PFM", Instant.now().plus(1, ChronoUnit.DAYS)));
-        consents.authorizeConsent(created.getConsentId());
+        consents.authorizeConsent(new AuthorizeConsentCommand(created.getConsentId(), Set.of("ACC-H2")));
         consents.revokeConsent(created.getConsentId(), "customer request");
 
         Consent reloaded = consentStore.findById(created.getConsentId()).orElseThrow();
@@ -77,7 +78,7 @@ class ConsentPersistenceH2IntegrationTest {
         Consent created = consents.createConsent(new CreateConsentCommand(
                 "CUST-H2-STALE", "TPP-H2", Set.of("ReadAccounts"), "PFM", Instant.now().plus(1, ChronoUnit.DAYS)));
         Consent stale = consentStore.findById(created.getConsentId()).orElseThrow();
-        consents.authorizeConsent(created.getConsentId());
+        consents.authorizeConsent(new AuthorizeConsentCommand(created.getConsentId(), Set.of("ACC-1")));
 
         stale.revoke("late", Instant.now());
         assertThatThrownBy(() -> new TransactionTemplate(transactionManager)
@@ -89,7 +90,7 @@ class ConsentPersistenceH2IntegrationTest {
     void authorizationCodesAreSingleUseAndTokenSessionsCanBeRevoked() throws Exception {
         Consent consent = consents.createConsent(new CreateConsentCommand(
                 "CUST-H2-PKCE", "TPP-H2-PKCE", Set.of("ReadAccounts"), "PFM", Instant.now().plus(1, ChronoUnit.DAYS)));
-        consents.authorizeConsent(consent.getConsentId());
+        consents.authorizeConsent(new AuthorizeConsentCommand(consent.getConsentId(), Set.of("ACC-1")));
         String verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
         String challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(
                 MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII)));

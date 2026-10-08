@@ -1,5 +1,6 @@
 package com.enterprise.openfinance.consentauthorization.infrastructure.persistence;
 
+import com.enterprise.openfinance.consentauthorization.domain.command.AuthorizeConsentCommand;
 import com.enterprise.openfinance.consentauthorization.PostgresTestDatabase;
 import com.enterprise.openfinance.consentauthorization.domain.command.AuthorizeWithPkceCommand;
 import com.enterprise.openfinance.consentauthorization.domain.command.CreateConsentCommand;
@@ -120,14 +121,15 @@ class ConsentDurabilityPostgresIntegrationTest {
         Consent committed = consentManagement.createConsent(command("CUST-ATOMIC", Set.of("ACC-1", "ACC-2")));
 
         assertThat(count("consents")).isOne();
-        assertThat(count("consent_accounts")).isEqualTo(2);
+        assertThat(count("consent_accounts")).as("nothing bound before the PSU selects").isZero();
+        assertThat(count("consent_requested_accounts")).isEqualTo(2);
         Map<String, Object> row = jdbc.queryForMap(
                 "select topic, aggregate_version, payload->>'eventType' as event_type, payload->'data'->'accountIds' as accounts "
                         + "from " + SCHEMA + "outbox_event where aggregate_id = ?", committed.getConsentId());
         assertThat(row.get("topic")).isEqualTo("evt.of.consent.created.v1");
         assertThat(row.get("event_type")).isEqualTo("OpenFinance.Consent.Created.v1");
         assertThat(((Number) row.get("aggregate_version")).longValue()).isZero();
-        assertThat(String.valueOf(row.get("accounts"))).isEqualTo("[\"ACC-1\", \"ACC-2\"]");
+        assertThat(String.valueOf(row.get("accounts"))).as("the TPP's request is never published").isEqualTo("[]");
 
         assertThatThrownBy(() -> transactions.executeWithoutResult(status -> {
             Consent rolledBack = consentStore.save(Consent.create(command("CUST-ROLLBACK", Set.of()), Clock.systemUTC()));
@@ -151,9 +153,11 @@ class ConsentDurabilityPostgresIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
         String consentId = body.replaceAll(".*\"consentId\":\"([^\"]+)\".*", "$1");
 
-        mvc.perform(post("/api/v1/consents/{id}/authorize", consentId).with(bearer("psu.CUST-PG")))
+        mvc.perform(post("/api/v1/consents/{id}/authorize", consentId).with(bearer("psu.CUST-PG"))
+                        .contentType("application/json").content("{\"accountIds\":[\"ACC-PG-1\"]}"))
                 .andExpect(status().isOk());
-        mvc.perform(post("/api/v1/consents/{id}/authorize", consentId).with(bearer("psu.CUST-PG")))
+        mvc.perform(post("/api/v1/consents/{id}/authorize", consentId).with(bearer("psu.CUST-PG"))
+                        .contentType("application/json").content("{\"accountIds\":[\"ACC-PG-1\"]}"))
                 .andExpect(status().isOk());
         mvc.perform(patch("/open-finance/v1/consents/{id}/revoke", consentId).with(dpop("tpp.TPP-PG"))
                         .contentType("application/json").content("{\"reason\":\"customer request\"}"))
@@ -177,7 +181,7 @@ class ConsentDurabilityPostgresIntegrationTest {
     void rejectsAWriteFromAStaleCopyOfTheConsent() {
         Consent created = consentManagement.createConsent(command("CUST-STALE", Set.of()));
         Consent staleCopy = consentStore.findById(created.getConsentId()).orElseThrow();
-        consentManagement.authorizeConsent(created.getConsentId());
+        consentManagement.authorizeConsent(new AuthorizeConsentCommand(created.getConsentId(), Set.of("ACC-1")));
 
         staleCopy.revoke("late writer", Instant.now());
         assertThatThrownBy(() -> transactions.executeWithoutResult(status -> consentStore.save(staleCopy)))
@@ -205,7 +209,7 @@ class ConsentDurabilityPostgresIntegrationTest {
     @Test
     void reloadsConsentAndTokenSessionFromPostgres() {
         Consent created = consentManagement.createConsent(command("CUST-DURABLE", Set.of()));
-        consentManagement.authorizeConsent(created.getConsentId());
+        consentManagement.authorizeConsent(new AuthorizeConsentCommand(created.getConsentId(), Set.of("ACC-1")));
 
         Consent reloaded = consentStore.findById(created.getConsentId()).orElseThrow();
         assertThat(reloaded.getStatus()).isEqualTo(ConsentStatus.AUTHORIZED);
@@ -236,7 +240,7 @@ class ConsentDurabilityPostgresIntegrationTest {
     void allowsExactlyOneConcurrentAuthorizationCodeExchange() throws Exception {
         String verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
         Consent consent = consentManagement.createConsent(command("CUST-CONCURRENT", Set.of()));
-        consentManagement.authorizeConsent(consent.getConsentId());
+        consentManagement.authorizeConsent(new AuthorizeConsentCommand(consent.getConsentId(), Set.of("ACC-1")));
         String code = pkceAuthorization.authorize(new AuthorizeWithPkceCommand(
                 "code", "TPP-REGULATED", "https://tpp.example/callback", "ReadAccounts ReadBalances",
                 "state-1", consent.getConsentId(), challenge(verifier), "S256")).code();
@@ -265,6 +269,35 @@ class ConsentDurabilityPostgresIntegrationTest {
             assertThat(exception.getMessage()).contains("already been consumed");
             return false;
         }
+    }
+
+    @Test
+    void relayableBatchHoldsBackLaterEventsOfAConsentWithAParkedOrBackedOffEvent() {
+        Instant now = Instant.now();
+        insertOutbox("PARKED-1", "CONSENT-P", "PARKED", null, now);
+        insertOutbox("LATER-OF-PARKED", "CONSENT-P", "PENDING", null, null);
+        insertOutbox("BACKOFF-1", "CONSENT-B", "PENDING", now.plusSeconds(60), null);
+        insertOutbox("LATER-OF-BACKOFF", "CONSENT-B", "PENDING", null, null);
+        insertOutbox("DUE-RETRY", "CONSENT-R", "PENDING", now.minusSeconds(1), null);
+        insertOutbox("FREE-1", "CONSENT-F", "PENDING", null, null);
+        insertOutbox("FREE-2", "CONSENT-F", "PENDING", null, null);
+
+        List<String> relayable = transactions.execute(status -> outbox.findRelayableBatch(now, 50).stream()
+                .map(row -> row.getCorrelationId()).toList());
+
+        assertThat(relayable).containsExactly("DUE-RETRY", "FREE-1", "FREE-2");
+        assertThat(outbox.countByStatus("PARKED")).isOne();
+        assertThat(outbox.countByStatus("PENDING")).isEqualTo(6);
+    }
+
+    private void insertOutbox(String marker, String consentId, String status, Instant nextAttemptAt, Instant parkedAt) {
+        jdbc.update("insert into " + SCHEMA + "outbox_event (event_id, aggregate_type, aggregate_id, aggregate_version, "
+                        + "event_type, topic, payload, correlation_id, occurred_at, status, next_attempt_at, parked_at) "
+                        + "values (gen_random_uuid(), 'Consent', ?, 0, 'OpenFinance.Consent.Created.v1', "
+                        + "'evt.of.consent.created.v1', '{}'::jsonb, ?, now(), ?, ?, ?)",
+                consentId, marker, status,
+                nextAttemptAt == null ? null : java.sql.Timestamp.from(nextAttemptAt),
+                parkedAt == null ? null : java.sql.Timestamp.from(parkedAt));
     }
 
     private static CreateConsentCommand command(String customerId, Set<String> accountIds) {

@@ -194,7 +194,7 @@ class AuthorizationCodePkceServiceTest {
     }
 
     private static Consent consentIssuedTo(String participantId) {
-        return Consent.restore("CONSENT-100", "CUST-100", participantId, Set.of("READACCOUNTS", "READBALANCES"),
+        return Consent.restore("CONSENT-100", "CUST-100", participantId, Set.of("READACCOUNTS", "READBALANCES"), Set.of(),
                 Set.of(), "PFM", NOW.minusSeconds(60), NOW.plusSeconds(3600), ConsentStatus.AUTHORIZED,
                 NOW.minusSeconds(30), null, null, 1L);
     }

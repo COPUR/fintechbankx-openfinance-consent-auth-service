@@ -1,8 +1,11 @@
 package com.enterprise.openfinance.consentauthorization.domain.model;
 
 import com.enterprise.openfinance.consentauthorization.domain.command.CreateConsentCommand;
+import com.enterprise.openfinance.consentauthorization.domain.exception.AccountSelectionNotPermittedException;
+import com.enterprise.openfinance.consentauthorization.domain.port.out.AccountOwnershipPort;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -10,8 +13,26 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
+/**
+ * A PSU's consent for a TPP (participant) to use scopes, optionally on accounts.
+ *
+ * <p>Accounts: the TPP only <em>requests</em> accounts at creation
+ * ({@link #getRequestedAccountIds()}). The consent is <em>bound</em> to accounts
+ * only when the PSU authorizes it and selects them ({@link #getAccountIds()}).
+ * The selection must be held by the PSU ({@link AccountOwnershipPort}), must be
+ * a non-empty subset of the request when the TPP requested any, and is required
+ * for account-reading scopes. An empty {@code accountIds} always means
+ * <strong>no account access</strong>, never "all accounts".
+ *
+ * <p>Lifetime: a consent lasts at most {@link #MAX_VALIDITY} (90 days), which is
+ * also the retention of the evt.of.consent.* topics, so a consumer rebuilding
+ * from the earliest offset sees every consent that can still be active. Raising
+ * the maximum requires raising the topic retention with it.
+ */
 public final class Consent {
 
+    /** Longest consent lifetime; equals the evt.of.consent.* topic retention. */
+    public static final Duration MAX_VALIDITY = Duration.ofDays(90);
     static final int MAX_ACCOUNTS = 100;
     static final int MAX_ACCOUNT_ID_LENGTH = 64;
 
@@ -31,14 +52,29 @@ public final class Consent {
             "INITIATEVRP",
             "READPOLICIES",
             "READPRODUCTS",
-            "READATMS"
+            "READATMS",
+            "READMETADATA"
+    );
+
+    /** Scopes that read account data; they need at least one PSU-selected account. */
+    private static final Set<String> ACCOUNT_READING_SCOPES = Set.of(
+            "READACCOUNTS",
+            "READBALANCES",
+            "READTRANSACTIONS",
+            "READBENEFICIARIES",
+            "READDIRECTDEBITS",
+            "READSTANDINGORDERS",
+            "READPARTIES",
+            "READSCHEDULEDPAYMENTS",
+            "READMETADATA"
     );
 
     private final String consentId;
     private final String customerId;
     private final String participantId;
     private final Set<String> scopes;
-    private final Set<String> accountIds;
+    private final Set<String> requestedAccountIds;
+    private Set<String> accountIds;
     private final String purpose;
     private final Instant createdAt;
     private final Instant expiresAt;
@@ -53,6 +89,7 @@ public final class Consent {
             String customerId,
             String participantId,
             Set<String> scopes,
+            Set<String> requestedAccountIds,
             Set<String> accountIds,
             String purpose,
             Instant createdAt,
@@ -61,6 +98,7 @@ public final class Consent {
         this.customerId = customerId;
         this.participantId = participantId;
         this.scopes = Set.copyOf(scopes);
+        this.requestedAccountIds = Set.copyOf(requestedAccountIds);
         this.accountIds = Set.copyOf(accountIds);
         this.purpose = purpose;
         this.createdAt = createdAt;
@@ -72,6 +110,9 @@ public final class Consent {
         Instant now = Instant.now(clock);
         if (!command.expiresAt().isAfter(now)) {
             throw new IllegalArgumentException("expiresAt must be in the future");
+        }
+        if (command.expiresAt().isAfter(now.plus(MAX_VALIDITY))) {
+            throw new IllegalArgumentException("expiresAt must be at most 90 days after creation");
         }
 
         Set<String> normalizedScopes = new LinkedHashSet<>();
@@ -89,6 +130,7 @@ public final class Consent {
                 command.participantId().trim(),
                 normalizedScopes,
                 normalizeAccountIds(command.accountIds()),
+                Set.of(),
                 command.purpose().trim(),
                 now,
                 command.expiresAt());
@@ -97,12 +139,15 @@ public final class Consent {
     /**
      * Rebuilds a consent from persisted state. {@code version} is the persistence
      * store's optimistic-lock version; it becomes the public aggregateVersion.
+     * {@code requestedAccountIds} are the TPP's request, {@code accountIds} the
+     * PSU-selected binding (empty = no account access).
      */
     public static Consent restore(
             String consentId,
             String customerId,
             String participantId,
             Set<String> scopes,
+            Set<String> requestedAccountIds,
             Set<String> accountIds,
             String purpose,
             Instant createdAt,
@@ -123,6 +168,7 @@ public final class Consent {
                 customerId.trim(),
                 participantId.trim(),
                 scopes,
+                requestedAccountIds == null ? Set.of() : requestedAccountIds,
                 accountIds == null ? Set.of() : accountIds,
                 purpose.trim(),
                 createdAt,
@@ -156,7 +202,15 @@ public final class Consent {
         return normalized;
     }
 
-    public void authorize(Instant at) {
+    /**
+     * The PSU authorizes the consent and binds it to the accounts they selected.
+     * Repeating the same selection on an authorized consent is a no-op; a different
+     * selection is rejected (the binding is fixed once authorized).
+     *
+     * @param selectedAccountIds accounts the PSU selected (empty = no account access)
+     * @param ownership          answers whether the PSU holds each selected account
+     */
+    public void authorize(Set<String> selectedAccountIds, AccountOwnershipPort ownership, Instant at) {
         if (status == ConsentStatus.REVOKED) {
             throw new IllegalStateException("cannot authorize a revoked consent");
         }
@@ -164,11 +218,44 @@ public final class Consent {
             status = ConsentStatus.EXPIRED;
             throw new IllegalStateException("cannot authorize an expired consent");
         }
+        Set<String> selection = normalizeAccountIds(selectedAccountIds);
         if (status == ConsentStatus.AUTHORIZED) {
+            if (!selection.equals(accountIds)) {
+                throw new IllegalStateException("consent is already authorized; its accounts cannot be changed");
+            }
             return;
         }
+        checkSelection(selection, ownership);
+        accountIds = Set.copyOf(selection);
         status = ConsentStatus.AUTHORIZED;
         authorizedAt = at;
+    }
+
+    private void checkSelection(Set<String> selection, AccountOwnershipPort ownership) {
+        if (selection.isEmpty() && (readsAccounts() || !requestedAccountIds.isEmpty())) {
+            throw new IllegalArgumentException("select at least one account to authorize this consent");
+        }
+        if (!requestedAccountIds.isEmpty() && !requestedAccountIds.containsAll(selection)) {
+            throw new IllegalArgumentException("selected accounts must be among those requested by the participant");
+        }
+        if (selection.isEmpty()) {
+            return;
+        }
+        for (String accountId : selection) {
+            if (!ownership.isOwnedBy(customerId, accountId)) {
+                throw new AccountSelectionNotPermittedException("a selected account is not held by the customer");
+            }
+        }
+    }
+
+    /** True when a scope of this consent reads account data. */
+    public boolean readsAccounts() {
+        for (String scope : scopes) {
+            if (ACCOUNT_READING_SCOPES.contains(scope)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void revoke(String reason, Instant at) {
@@ -209,7 +296,11 @@ public final class Consent {
         return scopes.containsAll(normalizedRequired);
     }
 
-    /** The owning TPP, the owning PSU and internal (read-only) services may see the consent. */
+    /**
+     * The owning TPP, the owning PSU (first-party channel) and internal (read-only)
+     * services may see the consent. A TPP token that carries the PSU's customer id
+     * still sees only its own consents.
+     */
     public boolean isVisibleTo(ConsentParty party) {
         return party.internalService() || party.isParticipant(participantId) || party.isCustomer(customerId);
     }
@@ -219,12 +310,12 @@ public final class Consent {
         return clientId != null && participantId.equals(clientId.trim());
     }
 
-    /** Only the PSU the consent belongs to can authorize it. */
+    /** Only the PSU the consent belongs to, in the first-party channel, can authorize it; never a TPP. */
     public boolean isAuthorizableBy(ConsentParty party) {
         return party.isCustomer(customerId);
     }
 
-    /** The owning TPP or the owning PSU may revoke; internal services may not. */
+    /** The owning TPP or the owning PSU (first-party channel) may revoke; internal services may not. */
     public boolean isRevocableBy(ConsentParty party) {
         return party.isParticipant(participantId) || party.isCustomer(customerId);
     }
@@ -257,9 +348,17 @@ public final class Consent {
         return scopes;
     }
 
-    /** Accounts the consent is bound to; empty means no account-level binding. */
+    /**
+     * Accounts the PSU selected when authorizing; the consent covers these and no
+     * others. Empty means no account access (always the case before authorization).
+     */
     public Set<String> getAccountIds() {
         return accountIds;
+    }
+
+    /** Accounts the TPP asked for at creation; not a grant. Empty = the TPP named none. */
+    public Set<String> getRequestedAccountIds() {
+        return requestedAccountIds;
     }
 
     /** Optimistic-lock version of the persisted consent (0 before the first save). */

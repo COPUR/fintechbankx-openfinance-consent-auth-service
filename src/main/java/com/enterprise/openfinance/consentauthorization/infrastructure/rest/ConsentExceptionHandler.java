@@ -1,5 +1,7 @@
 package com.enterprise.openfinance.consentauthorization.infrastructure.rest;
 
+import com.enterprise.openfinance.consentauthorization.domain.exception.AccountDirectoryUnavailableException;
+import com.enterprise.openfinance.consentauthorization.domain.exception.AccountSelectionNotPermittedException;
 import com.enterprise.openfinance.consentauthorization.domain.exception.OAuthProtocolException;
 import com.enterprise.openfinance.consentauthorization.infrastructure.rest.dto.ErrorResponse;
 import com.enterprise.openfinance.consentauthorization.infrastructure.rest.dto.OAuthErrorResponse;
@@ -35,6 +37,22 @@ public class ConsentExceptionHandler {
                                                          HttpServletRequest request) {
         return ResponseEntity.status(HttpStatus.FORBIDDEN)
                 .body(ErrorResponse.of("FORBIDDEN", exception.getMessage(), interactionId(request)));
+    }
+
+    @ExceptionHandler(AccountSelectionNotPermittedException.class)
+    public ResponseEntity<ErrorResponse> handleAccountNotPermitted(AccountSelectionNotPermittedException exception,
+                                                                   HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(ErrorResponse.of("ACCOUNT_NOT_PERMITTED", exception.getMessage(), interactionId(request)));
+    }
+
+    /** Ownership could not be checked: fail closed and let the channel retry. */
+    @ExceptionHandler(AccountDirectoryUnavailableException.class)
+    public ResponseEntity<ErrorResponse> handleAccountDirectoryUnavailable(AccountDirectoryUnavailableException exception,
+                                                                          HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(ErrorResponse.of("ACCOUNT_DIRECTORY_UNAVAILABLE",
+                        "account ownership could not be verified; retry later", interactionId(request)));
     }
 
     @ExceptionHandler(AuthenticationException.class)

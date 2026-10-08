@@ -12,7 +12,7 @@ class ConsentAccessTest {
 
     private static final Instant NOW = Instant.parse("2026-02-09T10:00:00Z");
     private static final Consent CONSENT = Consent.restore(
-            "CONSENT-1", "CUST-1", "TPP-1", Set.of("READACCOUNTS"), Set.of(), "PFM",
+            "CONSENT-1", "CUST-1", "TPP-1", Set.of("READACCOUNTS"), Set.of(), Set.of(), "PFM",
             NOW, NOW.plusSeconds(600), ConsentStatus.PENDING, null, null, null, 0L);
 
     @Test
@@ -67,19 +67,38 @@ class ConsentAccessTest {
     }
 
     @Test
-    void tppActingForAPsuMustMatchTheConsentCustomer() {
-        ConsentParty tppForPsu = new ConsentParty("TPP-1", "CUST-1", false);
+    void tppActingForAPsuMayCreateOnlyForThatPsuAndGetsNoCustomerWideRights() {
+        ConsentParty tppForPsu = ConsentParty.thirdPartyForCustomer("TPP-1", "CUST-1");
+        Consent ownConsent = consent("CUST-1", "TPP-1");
+        Consent otherTppsConsent = consent("CUST-1", "TPP-2");
 
         assertThat(tppForPsu.mayCreateFor("TPP-1", "CUST-1")).isTrue();
         assertThat(tppForPsu.mayCreateFor("TPP-1", "CUST-2")).isFalse();
-        assertThat(tppForPsu.mayListConsentsOf("CUST-1")).isTrue();
+        assertThat(tppForPsu.mayListConsentsOf("CUST-1")).isFalse();
+        assertThat(ownConsent.isVisibleTo(tppForPsu)).isTrue();
+        assertThat(ownConsent.isRevocableBy(tppForPsu)).isTrue();
+        assertThat(ownConsent.isAuthorizableBy(tppForPsu)).isFalse();
+        assertThat(otherTppsConsent.isVisibleTo(tppForPsu)).isFalse();
+        assertThat(otherTppsConsent.isRevocableBy(tppForPsu)).isFalse();
         assertThat(ConsentParty.customer("CUST-1").mayListConsentsOf("CUST-2")).isFalse();
+        assertThat(ConsentParty.customer("CUST-1").mayListConsentsOf("CUST-1")).isTrue();
     }
 
     @Test
     void partyNeedsAnIdentity() {
-        assertThatThrownBy(() -> new ConsentParty(" ", null, false))
+        assertThatThrownBy(() -> ConsentParty.thirdParty(" "))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("a consent party needs a participant or customer id");
+                .hasMessage("a participant or service party needs a client id");
+        assertThatThrownBy(() -> ConsentParty.customer("fintechbankx-web", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("a customer party needs a customer id");
+        assertThatThrownBy(() -> new ConsentParty(null, "TPP-1", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("a consent party needs a kind");
+    }
+
+    private static Consent consent(String customerId, String participantId) {
+        return Consent.restore("CONSENT-" + participantId, customerId, participantId, Set.of("READACCOUNTS"), Set.of(), Set.of(),
+                "PFM", NOW, NOW.plusSeconds(600), ConsentStatus.PENDING, null, null, null, 0L);
     }
 }

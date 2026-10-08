@@ -19,9 +19,10 @@ paths:
       description: >-
         Minimal view a payment service needs before acting under a consent. The
         token needs realm role service and an azp listed in
-        openfinance.consent.service-callers (by default svc-pay-bulk-orchestration,
-        svc-pay-initiation-settlement, svc-pay-request-to-pay and
-        svc-pay-recurring-mandates). Any consent id may be read by these callers.
+        openfinance.consent.service-callers (by default only
+        svc-pay-bulk-orchestration, the confirmed caller; other payment services are
+        added by configuration once confirmed). Any consent id may be read by these
+        callers.
       operationId: getConsentServiceView
       tags:
         - Service consent check
@@ -84,7 +85,17 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
   /consents/{ConsentId}/authorize:
     post:
-      summary: Customer authorizes a consent
+      summary: Customer authorizes a consent and selects its accounts
+      description: >-
+        Only the owning customer, through a first-party channel, authorizes. The
+        body carries the accounts the customer selected; they must be held by the
+        customer (openfinance.consent.account-ownership.mode), must be among the
+        TPP's requestedAccountIds when it requested any, and at least one is
+        required for account-reading scopes (ReadAccounts, ReadBalances,
+        ReadTransactions, ReadBeneficiaries, ReadDirectDebits, ReadStandingOrders,
+        ReadParties, ReadScheduledPayments, ReadMetadata). Only this selection is
+        bound and published; an empty selection means no account access.
+        Repeating the same selection is a no-op; a different one is 409.
       operationId: authorizeCustomerConsent
       tags:
         - First-party consents
@@ -93,6 +104,12 @@ paths:
       parameters:
         - $ref: '#/components/parameters/ConsentId'
         - $ref: '#/components/parameters/InteractionId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthorizeConsentRequest'
       responses:
         '200':
           description: Consent authorized
@@ -100,8 +117,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConsentResponse'
+        '400':
+          description: >-
+            Invalid selection: none for an account-reading consent or for a TPP
+            request of accounts, or an account the TPP did not request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Caller is not a first-party channel acting for the owning customer
+          description: >-
+            Caller is not a first-party channel acting for the owning customer, or a
+            selected account is not held by the customer (code ACCOUNT_NOT_PERMITTED)
           content:
             application/json:
               schema:
@@ -109,7 +136,17 @@ paths:
         '404':
           description: Consent not found or not the customer's
         '409':
-          description: Consent cannot be authorized in its current state
+          description: >-
+            Consent cannot be authorized in its current state (revoked, expired, or
+            already authorized with a different selection)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >-
+            Account ownership could not be verified (directory mode, fail closed;
+            code ACCOUNT_DIRECTORY_UNAVAILABLE); retry later
           content:
             application/json:
               schema:
@@ -197,7 +234,10 @@ components:
             type: string
         accountIds:
           type: array
-          description: Internal account ids the consent is restricted to; empty when not bound.
+          description: >-
+            Internal account ids the customer selected when authorizing; the consent
+            covers these and no others. Empty means no account access.
+          uniqueItems: true
           items:
             type: string
         status:
@@ -227,6 +267,14 @@ components:
             type: string
         accountIds:
           type: array
+          description: Accounts the customer selected; empty means no account access.
+          uniqueItems: true
+          items:
+            type: string
+        requestedAccountIds:
+          type: array
+          description: Accounts the TPP requested at creation; not a grant.
+          uniqueItems: true
           items:
             type: string
         purpose:
@@ -247,6 +295,20 @@ components:
           type: string
         active:
           type: boolean
+    AuthorizeConsentRequest:
+      type: object
+      properties:
+        accountIds:
+          type: array
+          description: >-
+            Internal account ids (never raw account numbers) the customer selected.
+            Omitted or empty means no account access.
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
     ErrorResponse:
       type: object
       properties:

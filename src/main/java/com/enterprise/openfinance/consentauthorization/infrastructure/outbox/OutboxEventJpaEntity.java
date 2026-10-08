@@ -7,6 +7,7 @@ import jakarta.persistence.Table;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -60,6 +61,23 @@ public class OutboxEventJpaEntity {
     @Column(name = "last_error", length = 512)
     private String lastError;
 
+    /** PENDING, PUBLISHED or PARKED (see V5__outbox_failure_handling.sql). */
+    @Column(name = "status", nullable = false, length = 16)
+    private String status = STATUS_PENDING;
+
+    @Column(name = "next_attempt_at")
+    private Instant nextAttemptAt;
+
+    @Column(name = "first_failed_at")
+    private Instant firstFailedAt;
+
+    @Column(name = "parked_at")
+    private Instant parkedAt;
+
+    public static final String STATUS_PENDING = "PENDING";
+    public static final String STATUS_PUBLISHED = "PUBLISHED";
+    public static final String STATUS_PARKED = "PARKED";
+
     protected OutboxEventJpaEntity() {
     }
 
@@ -97,14 +115,50 @@ public class OutboxEventJpaEntity {
     public int getAttempts() { return attempts; }
     public String getLastError() { return lastError; }
 
+    public String getStatus() { return status; }
+    public Instant getNextAttemptAt() { return nextAttemptAt; }
+    public Instant getFirstFailedAt() { return firstFailedAt; }
+    public Instant getParkedAt() { return parkedAt; }
+
     void markPublished(Instant at) {
         this.publishedAt = at;
+        this.status = STATUS_PUBLISHED;
         this.attempts++;
         this.lastError = null;
+        this.nextAttemptAt = null;
+        this.firstFailedAt = null;
     }
 
-    void markFailed(String error) {
+    /**
+     * A retryable failure (broker unavailable, timeout): retry after {@code backoff},
+     * or park when the row has been failing for {@code parkAfter} without a success.
+     */
+    void markRetryableFailure(Instant at, String error, Duration backoff, Duration parkAfter) {
+        recordFailure(at, error);
+        if (!at.isBefore(firstFailedAt.plus(parkAfter))) {
+            park(at);
+        } else {
+            this.nextAttemptAt = at.plus(backoff);
+        }
+    }
+
+    /** A failure that retrying cannot fix (record too large, serialization, topic authorization). */
+    void markNonRetryableFailure(Instant at, String error) {
+        recordFailure(at, error);
+        park(at);
+    }
+
+    private void recordFailure(Instant at, String error) {
         this.attempts++;
         this.lastError = error == null ? null : error.substring(0, Math.min(error.length(), 512));
+        if (this.firstFailedAt == null) {
+            this.firstFailedAt = at;
+        }
+    }
+
+    private void park(Instant at) {
+        this.status = STATUS_PARKED;
+        this.parkedAt = at;
+        this.nextAttemptAt = null;
     }
 }

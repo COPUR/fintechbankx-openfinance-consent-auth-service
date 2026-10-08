@@ -1,5 +1,6 @@
 package com.enterprise.openfinance.consentauthorization.infrastructure.rest;
 
+import com.enterprise.openfinance.consentauthorization.domain.command.AuthorizeConsentCommand;
 import com.enterprise.openfinance.consentauthorization.domain.command.CreateConsentCommand;
 import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
 import com.enterprise.openfinance.consentauthorization.domain.model.ConsentParty;
@@ -105,10 +106,14 @@ class ConsentManagementControllerUnitTest {
         Consent consent = sampleConsent("CUST-3", "TPP-3");
         Mockito.when(useCase.getConsent(consent.getConsentId())).thenReturn(Optional.of(consent));
         Consent authorized = sampleConsent("CUST-3", "TPP-3");
-        authorized.authorize(NOW.plusSeconds(10));
-        Mockito.when(useCase.authorizeConsent(consent.getConsentId())).thenReturn(Optional.of(authorized));
+        authorized.authorize(Set.of("ACC-1"), (customerId, accountId) -> true, NOW.plusSeconds(10));
+        Mockito.when(useCase.authorizeConsent(Mockito.any(AuthorizeConsentCommand.class))).thenReturn(Optional.of(authorized));
 
         callAs(ConsentParty.thirdParty("TPP-3"));
+        assertThatThrownBy(() -> controller.authorizeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, consent.getConsentId()))
+                .isInstanceOf(ConsentAccessDeniedException.class);
+
+        callAs(ConsentParty.thirdPartyForCustomer("TPP-3", "CUST-3"));
         assertThatThrownBy(() -> controller.authorizeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, consent.getConsentId()))
                 .isInstanceOf(ConsentAccessDeniedException.class);
 

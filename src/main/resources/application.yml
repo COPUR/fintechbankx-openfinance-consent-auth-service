@@ -32,11 +32,21 @@ spring:
           batch_size: 50
         order_inserts: true
         order_updates: true
+  # Locally Flyway runs at startup as the datasource user. In Kubernetes the "migrate"
+  # init container applies the migrations as the schema owner (FLYWAY_USER, secret
+  # <env>/consent-authorization-service/db-migration) and the runtime container sets
+  # SPRING_FLYWAY_ENABLED=false, so it never holds DDL rights or the owner credential.
   flyway:
+    enabled: ${SPRING_FLYWAY_ENABLED:true}
+    user: ${FLYWAY_USER:${spring.datasource.username}}
+    password: ${FLYWAY_PASSWORD:${spring.datasource.password:}}
     schemas: sc_of_consent_authorization
     default-schema: sc_of_consent_authorization
     create-schemas: true
     locations: classpath:db/migration
+    placeholders:
+      # Role that R__runtime_role_grants.sql grants DML to (the datasource user by default).
+      runtime_role: ${DB_RUNTIME_ROLE:${spring.datasource.username}}
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     security:
@@ -106,12 +116,21 @@ openfinance:
     # DPoP applies by path: /open-finance/v1/** is TPP-only (DPoP); these callers use
     # /api/v1/consents/** with Bearer. Internal services (Keycloak client ids with realm
     # role "service") may read GET /api/v1/consents/{id}; override with
-    # OPENFINANCE_CONSENT_SERVICE_CALLERS (comma-separated).
+    # OPENFINANCE_CONSENT_SERVICE_CALLERS (comma-separated). Only the confirmed caller
+    # is listed; initiation, request-to-pay and mandates are added once confirmed.
     service-callers:
       - svc-pay-bulk-orchestration
-      - svc-pay-initiation-settlement
-      - svc-pay-request-to-pay
-      - svc-pay-recurring-mandates
+    # How the PSU's account selection is checked at authorization (AccountOwnershipPort):
+    #   trusted-channel  INTERIM default: no account directory exists yet; the selection
+    #                    made in the authenticated first-party channel is accepted, and
+    #                    the data services enforce ownership on every read.
+    #   directory        GET <base-url>/customers/{customerId}/accounts/{accountId};
+    #                    200 owned, 404 not owned, anything else fails closed (503).
+    account-ownership:
+      mode: ${OPENFINANCE_CONSENT_ACCOUNT_OWNERSHIP_MODE:trusted-channel}
+      directory:
+        base-url: ${OPENFINANCE_CONSENT_ACCOUNT_DIRECTORY_URL:}
+        timeout: PT2S
     # First-party channels acting for a signed-in customer (list, authorize, revoke).
     first-party-clients:
       - fintechbankx-web
@@ -120,11 +139,18 @@ openfinance:
     enabled: true
     retention: P7D
     relay:
-      enabled: ${OUTBOX_RELAY_ENABLED:true}
+      # Off by default (platform default until the namespace has MSK egress); events
+      # wait in outbox_event. Enable per environment with OUTBOX_RELAY_ENABLED=true.
+      enabled: ${OUTBOX_RELAY_ENABLED:false}
       interval: PT1S
       batch-size: 100
       # Longer than delivery.timeout.ms so a send fails on Kafka's own timeout first.
       send-timeout: PT35S
+      # Retryable failures back off exponentially (initial..max) and park a row only
+      # after park-after of continuous failure; non-retryable failures park at once.
+      initial-backoff: PT1S
+      max-backoff: PT5M
+      park-after: PT24H
   security:
     oidc:
       # Keycloak realm fintechbankx. Tokens must name this service in aud.

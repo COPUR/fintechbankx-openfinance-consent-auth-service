@@ -45,7 +45,9 @@ import java.util.Map;
  * Security for the consent APIs. DPoP applies by path:
  * <ul>
  *   <li>/open-finance/** is TPP-facing: Keycloak token (issuer and aud checked)
- *       presented with the DPoP scheme and a valid proof, whoever the caller is;</li>
+ *       presented with the DPoP scheme and a valid proof, whoever the caller is;
+ *       tokens with realm role "service" are refused (403), so internal services
+ *       cannot bypass the service-callers allow-list of /api/v1;</li>
  *   <li>/api/v1/consents/** is for internal and first-party callers with Bearer:
  *       GET /api/v1/consents/{id} needs realm role "service" and an azp on
  *       openfinance.consent.service-callers; the other /api/v1/consents operations
@@ -79,6 +81,7 @@ public class ConsentApiSecurityConfiguration {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET, SERVICE_VIEW_PATH).access(allowListedService(callers))
                         .requestMatchers(FIRST_PARTY_PATHS).access(firstPartyChannel(callers))
+                        .requestMatchers(TPP_PATHS).access(notAnInternalService())
                         .anyRequest().authenticated())
                 .exceptionHandling(ex -> ex.accessDeniedHandler(forbidden(objectMapper)))
                 .oauth2ResourceServer(oauth -> oauth
@@ -155,6 +158,12 @@ public class ConsentApiSecurityConfiguration {
                 authentication.get() instanceof JwtAuthenticationToken jwt
                         && !hasRole(jwt, "ROLE_SERVICE")
                         && callers.isFirstPartyClient(clientId(jwt.getToken())));
+    }
+
+    /** TPP API: any authenticated client except internal services (realm role "service"). */
+    static AuthorizationManager<RequestAuthorizationContext> notAnInternalService() {
+        return (authentication, context) -> new AuthorizationDecision(
+                authentication.get() instanceof JwtAuthenticationToken jwt && !hasRole(jwt, "ROLE_SERVICE"));
     }
 
     private static boolean hasRole(JwtAuthenticationToken jwt, String role) {

@@ -123,7 +123,7 @@ class DomainInvariantsTest {
 
     @Test
     void consentRestoreAcceptsMissingAccountsAndScopeNormalisationRejectsPunctuationOnly() {
-        Consent restored = Consent.restore("CONSENT-1", "C", "P", Set.of("READACCOUNTS"), null, "PFM",
+        Consent restored = Consent.restore("CONSENT-1", "C", "P", Set.of("READACCOUNTS"), Set.of(), null, "PFM",
                 T0, T1, ConsentStatus.PENDING, null, null, null, 0L);
         assertThat(restored.getAccountIds()).isEmpty();
         rejects(() -> restored.coversScopes(Set.of("--")), "scope cannot be blank");

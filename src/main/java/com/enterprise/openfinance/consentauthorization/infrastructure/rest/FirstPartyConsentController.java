@@ -1,5 +1,6 @@
 package com.enterprise.openfinance.consentauthorization.infrastructure.rest;
 
+import com.enterprise.openfinance.consentauthorization.infrastructure.rest.dto.AuthorizeConsentRequest;
 import com.enterprise.openfinance.consentauthorization.infrastructure.rest.dto.ConsentResponse;
 import com.enterprise.openfinance.consentauthorization.infrastructure.rest.dto.RevokeConsentRequest;
 import jakarta.validation.Valid;
@@ -16,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * Consent operations for FinTechBankX's own channels acting for a signed-in
@@ -42,9 +44,15 @@ public class FirstPartyConsentController {
         return ResponseEntity.ok(operations.listByCustomer(callerResolver.currentParty(), customerId));
     }
 
+    /**
+     * The customer authorizes the consent and selects the accounts it covers
+     * (body optional only for consents without account access).
+     */
     @PostMapping("/{consentId}/authorize")
-    public ResponseEntity<ConsentResponse> authorizeConsent(@PathVariable @NotBlank String consentId) {
-        return operations.authorize(callerResolver.currentParty(), consentId);
+    public ResponseEntity<ConsentResponse> authorizeConsent(@PathVariable @NotBlank String consentId,
+                                                            @RequestBody(required = false) @Valid AuthorizeConsentRequest request) {
+        Set<String> selection = request == null || request.accountIds() == null ? Set.of() : request.accountIds();
+        return operations.authorize(callerResolver.currentParty(), consentId, selection);
     }
 
     @PatchMapping("/{consentId}/revoke")

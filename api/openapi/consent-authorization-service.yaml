@@ -3,12 +3,17 @@ info:
   title: Consent and Authorization Service API
   version: 0.1.0
   description: >-
-    TPP-facing API to create, authorize, list, and revoke consents. Every call
+    TPP-facing API to create, read, list, and revoke consents. Every call
     needs a Keycloak access token for audience svc-of-consent-authorization,
     presented with the DPoP scheme and a DPoP proof (RFC 9449); DPoP applies to
     every path under /open-finance/v1 and a Bearer token is refused with 401.
-    The caller is derived from the token: a TPP sees and revokes only its own
-    consents, only the owning customer authorizes, and other consents answer 404.
+    The caller is derived from the token: a TPP (azp) creates, reads, lists and
+    revokes only consents whose participantId is its own client id, also when its
+    token carries the PSU's customer id; other consents answer 404 and are left out
+    of listings. A TPP never authorizes a consent (403): the customer authorizes in
+    the bank's first-party channel (/api/v1) and selects the accounts the consent
+    covers. Tokens with realm role "service" are refused on this API (403).
+    Consents last at most 90 days (expiresAt).
     Internal services and first-party channels use the Bearer API in
     consent-authorization-service-internal.yaml (/api/v1).
 servers:
@@ -102,7 +107,11 @@ paths:
           description: Consent not found
   /consents/{ConsentId}/authorize:
     post:
-      summary: Authorize consent
+      summary: Authorize consent (not available to TPPs)
+      description: >-
+        Kept for compatibility. A TPP cannot authorize a consent: 403 for its own
+        consent, 404 for any other. The customer authorizes with an account
+        selection through POST /api/v1/consents/{ConsentId}/authorize.
       operationId: authorizeConsent
       tags:
         - Consents
@@ -124,6 +133,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConsentResponse'
+        '403':
+          description: A TPP may not authorize consents
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Consent not found
   /consents/{ConsentId}/revoke:
@@ -205,8 +220,9 @@ components:
         accountIds:
           type: array
           description: >-
-            Optional. Internal account ids the consent is restricted to (never raw
-            account numbers). Omitted or empty means no account-level binding.
+            Optional. Internal account ids the TPP requests (never raw account
+            numbers). A request, not a grant: the customer selects a non-empty subset
+            when authorizing, and only that selection is bound to the consent.
           maxItems: 100
           uniqueItems: true
           items:
@@ -240,7 +256,17 @@ components:
             type: string
         accountIds:
           type: array
-          description: Internal account ids the consent is restricted to; empty when not bound.
+          description: >-
+            Internal account ids the customer selected when authorizing; the consent
+            covers these and no others. Empty means no account access (always empty
+            before authorization).
+          uniqueItems: true
+          items:
+            type: string
+        requestedAccountIds:
+          type: array
+          description: Internal account ids the TPP requested at creation; not a grant.
+          uniqueItems: true
           items:
             type: string
         purpose:

@@ -1,6 +1,7 @@
 package com.enterprise.openfinance.consentauthorization.infrastructure.config;
 
 import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.ConsentEventEnvelopeFactory;
+import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.OutboxEventJpaEntity;
 import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.OutboxRelay;
 import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.SpringDataOutboxRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -36,20 +37,36 @@ public class OutboxConfiguration {
      */
     @Bean
     Gauge outboxPendingEventsGauge(MeterRegistry registry, SpringDataOutboxRepository outbox) {
-        return Gauge.builder("outbox.pending.events", outbox, SpringDataOutboxRepository::countByPublishedAtIsNull)
+        return Gauge.builder("outbox.pending.events", outbox,
+                        repository -> repository.countByStatus(OutboxEventJpaEntity.STATUS_PENDING))
                 .description("Consent events written to the outbox but not yet published to Kafka")
                 .tag("service", SERVICE_ID)
                 .register(registry);
     }
 
     /**
+     * Platform metric outbox_parked_events{service="svc-of-consent-authorization"}:
+     * events the relay gave up on (non-retryable failure, or 24 h of retryable
+     * failures). Later events of the same consent wait behind them. Alert on > 0.
+     */
+    @Bean
+    Gauge outboxParkedEventsGauge(MeterRegistry registry, SpringDataOutboxRepository outbox) {
+        return Gauge.builder("outbox.parked.events", outbox,
+                        repository -> repository.countByStatus(OutboxEventJpaEntity.STATUS_PARKED))
+                .description("Consent events parked by the outbox relay; they and later events of the same consent need replay")
+                .tag("service", SERVICE_ID)
+                .register(registry);
+    }
+
+    /**
      * The relay runs in every replica; a PostgreSQL advisory lock lets one of
-     * them publish at a time. Disable with openfinance.outbox.relay.enabled=false
-     * (tests, or a dedicated relay deployment).
+     * them publish at a time. Off unless openfinance.outbox.relay.enabled=true
+     * (OUTBOX_RELAY_ENABLED): the platform default until the namespace has MSK
+     * egress. Events wait in outbox_event meanwhile.
      */
     @Configuration
     @EnableScheduling
-    @ConditionalOnProperty(name = "openfinance.outbox.relay.enabled", havingValue = "true", matchIfMissing = true)
+    @ConditionalOnProperty(name = "openfinance.outbox.relay.enabled", havingValue = "true")
     static class RelayConfiguration {
 
         @Bean
@@ -59,9 +76,12 @@ public class OutboxConfiguration {
                                 Clock clock,
                                 @Value("${openfinance.outbox.relay.batch-size:100}") int batchSize,
                                 @Value("${openfinance.outbox.relay.send-timeout:PT35S}") Duration sendTimeout,
-                                @Value("${openfinance.outbox.retention:P7D}") Duration retention) {
+                                @Value("${openfinance.outbox.retention:P7D}") Duration retention,
+                                @Value("${openfinance.outbox.relay.initial-backoff:PT1S}") Duration initialBackoff,
+                                @Value("${openfinance.outbox.relay.max-backoff:PT5M}") Duration maxBackoff,
+                                @Value("${openfinance.outbox.relay.park-after:PT24H}") Duration parkAfter) {
             return new OutboxRelay(outbox, kafka, new TransactionTemplate(transactionManager), clock,
-                    batchSize, sendTimeout, retention);
+                    batchSize, sendTimeout, retention, new OutboxRelay.RetryPolicy(initialBackoff, maxBackoff, parkAfter));
         }
 
         @Bean

@@ -1,5 +1,6 @@
 package com.enterprise.openfinance.consentauthorization.infrastructure.rest;
 
+import com.enterprise.openfinance.consentauthorization.domain.command.AuthorizeConsentCommand;
 import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
 import com.enterprise.openfinance.consentauthorization.domain.model.ConsentParty;
 import com.enterprise.openfinance.consentauthorization.domain.port.in.ConsentManagementUseCase;
@@ -10,6 +11,7 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Ownership-checked consent reads and transitions shared by the TPP API
@@ -43,15 +45,16 @@ class ConsentOwnerOperations {
                 .toList();
     }
 
-    ResponseEntity<ConsentResponse> authorize(ConsentParty caller, String consentId) {
+    ResponseEntity<ConsentResponse> authorize(ConsentParty caller, String consentId, Set<String> selectedAccountIds) {
         Consent current = visible(consentId, caller);
         if (current == null) {
             return ResponseEntity.notFound().build();
         }
         if (!current.isAuthorizableBy(caller)) {
-            throw new ConsentAccessDeniedException("only the customer who owns the consent can authorize it");
+            throw new ConsentAccessDeniedException(
+                    "only the customer who owns the consent can authorize it, in the bank's own channel");
         }
-        return consents.authorizeConsent(consentId)
+        return consents.authorizeConsent(new AuthorizeConsentCommand(consentId, selectedAccountIds))
                 .map(consent -> ResponseEntity.ok(ConsentResponse.from(consent, now())))
                 .orElseGet(() -> ResponseEntity.notFound().build());
     }

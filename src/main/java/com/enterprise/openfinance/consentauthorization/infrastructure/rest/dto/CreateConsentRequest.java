@@ -9,8 +9,9 @@ import java.time.Instant;
 import java.util.Set;
 
 /**
- * @param accountIds optional internal account ids the consent is restricted to
- *                   (never raw account numbers); omitted or empty = no account binding
+ * @param accountIds optional internal account ids the TPP requests (never raw account
+ *                   numbers). A request, not a grant: the PSU selects a subset when
+ *                   authorizing and only that selection is bound to the consent.
  */
 public record CreateConsentRequest(
         @NotBlank String customerId,

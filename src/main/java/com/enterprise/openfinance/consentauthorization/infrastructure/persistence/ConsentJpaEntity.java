@@ -20,8 +20,9 @@ import java.util.Set;
 
 /**
  * Row of sc_of_consent_authorization.consents (schema from hibernate.default_schema).
- * Scopes and bound accounts are fixed at creation, so they are written once and
- * never rewritten; only lifecycle columns change and bump {@code version}.
+ * Scopes and the TPP's requested accounts are fixed at creation. The bound accounts
+ * (consent_accounts) are written once, when the PSU authorizes with a selection;
+ * lifecycle changes bump {@code version}.
  */
 @Entity
 @Table(name = "consents")
@@ -42,10 +43,17 @@ public class ConsentJpaEntity {
     @Column(name = "scope", nullable = false, length = 80)
     private Set<String> scopes = new LinkedHashSet<>();
 
+    /** PSU-selected accounts the consent covers; empty = no account access. */
     @ElementCollection(fetch = FetchType.EAGER)
     @CollectionTable(name = "consent_accounts", joinColumns = @JoinColumn(name = "consent_id"))
     @Column(name = "account_id", nullable = false, length = 64)
     private Set<String> accountIds = new LinkedHashSet<>();
+
+    /** Accounts the TPP requested at creation (not a grant). */
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "consent_requested_accounts", joinColumns = @JoinColumn(name = "consent_id"))
+    @Column(name = "account_id", nullable = false, length = 64)
+    private Set<String> requestedAccountIds = new LinkedHashSet<>();
 
     @Column(name = "purpose", nullable = false, length = 500)
     private String purpose;
@@ -83,7 +91,7 @@ public class ConsentJpaEntity {
         entity.participantId = consent.getParticipantId();
         entity.createdAt = consent.getCreatedAt();
         entity.scopes.addAll(consent.getScopes());
-        entity.accountIds.addAll(consent.getAccountIds());
+        entity.requestedAccountIds.addAll(consent.getRequestedAccountIds());
         // version stays null so Spring Data persists (not merges) the new row; Hibernate starts it at 0.
         entity.merge(consent);
         return entity;
@@ -96,6 +104,10 @@ public class ConsentJpaEntity {
         authorizedAt = consent.getAuthorizedAt();
         revokedAt = consent.getRevokedAt();
         revocationReason = consent.getRevocationReason();
+        if (!accountIds.equals(consent.getAccountIds())) {
+            accountIds.clear();
+            accountIds.addAll(consent.getAccountIds());
+        }
     }
 
     long getVersion() {
@@ -108,6 +120,7 @@ public class ConsentJpaEntity {
                 customerId,
                 participantId,
                 scopes,
+                requestedAccountIds,
                 accountIds,
                 purpose,
                 createdAt,

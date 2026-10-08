@@ -17,7 +17,7 @@ class ConsentLifecycleEventTest {
     void shouldCarryContractFactsAndTheAggregateVersion() {
         Consent consent = Consent.restore(
                 "CONSENT-7", "CUST-7", "TPP-7",
-                Set.of("READBALANCES", "READACCOUNTS"), Set.of("ACC-2", "ACC-1"), "PFM",
+                Set.of("READBALANCES", "READACCOUNTS"), Set.of(), Set.of("ACC-2", "ACC-1"), "PFM",
                 CREATED, CREATED.plusSeconds(3600),
                 ConsentStatus.REVOKED, CREATED.plusSeconds(60), CREATED.plusSeconds(120), "customer request", 2L);
 
@@ -36,7 +36,7 @@ class ConsentLifecycleEventTest {
     @Test
     void shouldDeriveTheSameEventIdForTheSameConsentTransitionAndVersion() {
         Consent consent = Consent.restore(
-                "CONSENT-8", "CUST-8", "TPP-8", Set.of("READACCOUNTS"), Set.of(), "PFM",
+                "CONSENT-8", "CUST-8", "TPP-8", Set.of("READACCOUNTS"), Set.of(), Set.of(), "PFM",
                 CREATED, CREATED.plusSeconds(3600), ConsentStatus.AUTHORIZED, CREATED, null, null, 1L);
 
         ConsentLifecycleEvent first = ConsentLifecycleEvent.from(consent, ConsentEventType.AUTHORIZED, CREATED);

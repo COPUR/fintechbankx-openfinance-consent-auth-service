@@ -31,7 +31,9 @@ import java.util.UUID;
  * {@link #jwtDecoder()} into Keycloak-shaped claims:
  * {@code tpp.<clientId>} (DPoP-bound TPP), {@code tppunbound.<clientId>} (no cnf),
  * {@code psu.<customerId>} (first-party channel), {@code svc.<clientId>} (realm role service),
- * {@code wrongaud.<clientId>} (service token for another audience).
+ * {@code wrongaud.<clientId>} (service token for another audience),
+ * {@code tpppsu.<clientId>~<customerId>} (DPoP-bound TPP token that also carries the PSU's customer_id),
+ * {@code svcdpop.<clientId>} (DPoP-bound token of a client with realm role service).
  */
 public final class DpopTestSupport {
 
@@ -133,6 +135,19 @@ public final class DpopTestSupport {
                 case "svc" -> {
                     claims.put("sub", "service-account-" + id);
                     claims.put("azp", id);
+                    claims.put("realm_access", Map.of("roles", List.of("service")));
+                }
+                case "tpppsu" -> {
+                    String[] parts = id.split("~", 2);
+                    claims.put("sub", "user-" + parts[1]);
+                    claims.put("azp", parts[0]);
+                    claims.put("customer_id", parts[1]);
+                    claims.put("cnf", Map.of("jkt", thumbprint()));
+                }
+                case "svcdpop" -> {
+                    claims.put("sub", "service-account-" + id);
+                    claims.put("azp", id);
+                    claims.put("cnf", Map.of("jkt", thumbprint()));
                     claims.put("realm_access", Map.of("roles", List.of("service")));
                 }
                 case "wrongaud" -> {
