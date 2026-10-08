@@ -24,6 +24,10 @@ management:
       validate-group-membership: false
 
 openfinance:
+  consent:
+    # Tests drive expiry themselves; ConsentExpiryConfigurationTest covers the schedule.
+    expiry-sweep:
+      enabled: false
   outbox:
     relay:
       enabled: false

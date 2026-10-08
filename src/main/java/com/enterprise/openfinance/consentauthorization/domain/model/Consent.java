@@ -274,6 +274,19 @@ public final class Consent {
         return !expiresAt.isAfter(now);
     }
 
+    /**
+     * The expiry transition on its own, for the scheduled sweep: a PENDING or AUTHORIZED
+     * consent whose expiresAt is at or before {@code now} becomes EXPIRED. Returns true
+     * only when this call made the transition (never for REVOKED or already EXPIRED).
+     */
+    public boolean expireIfDue(Instant now) {
+        if ((status == ConsentStatus.PENDING || status == ConsentStatus.AUTHORIZED) && isExpired(now)) {
+            status = ConsentStatus.EXPIRED;
+            return true;
+        }
+        return false;
+    }
+
     public boolean isActive(Instant now) {
         if (status != ConsentStatus.REVOKED && isExpired(now)) {
             status = ConsentStatus.EXPIRED;

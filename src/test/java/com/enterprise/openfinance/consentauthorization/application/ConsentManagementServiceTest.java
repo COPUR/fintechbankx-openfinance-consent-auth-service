@@ -249,6 +249,11 @@ class ConsentManagementServiceTest {
             }
             return consents;
         }
+
+        @Override
+        public List<Consent> lockDueForExpiry(Instant now, int limit) {
+            return List.of(); // the sweep is ConsentExpiryServiceTest's concern
+        }
     }
 
     private static final class MutableClock extends Clock {

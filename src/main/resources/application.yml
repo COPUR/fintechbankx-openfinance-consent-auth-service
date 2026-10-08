@@ -137,6 +137,15 @@ openfinance:
       directory:
         base-url: ${OPENFINANCE_CONSENT_ACCOUNT_DIRECTORY_URL:}
         timeout: PT2S
+    # Scheduled expiry sweep: PENDING/AUTHORIZED consents past expiresAt become EXPIRED
+    # with their EXPIRED event without waiting for a read. Every replica runs it; rows are
+    # taken with FOR UPDATE SKIP LOCKED, one transaction per page.
+    expiry-sweep:
+      enabled: ${OPENFINANCE_CONSENT_EXPIRY_SWEEP_ENABLED:true}
+      interval: ${OPENFINANCE_CONSENT_EXPIRY_SWEEP_INTERVAL:PT1M}
+      initial-delay: PT1M
+      page-size: 100
+      max-pages-per-run: 50
     # First-party channels acting for a signed-in customer (list, authorize, revoke).
     first-party-clients:
       - fintechbankx-web

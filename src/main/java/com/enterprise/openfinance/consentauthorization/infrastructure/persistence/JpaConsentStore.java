@@ -7,6 +7,7 @@ import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -55,6 +56,13 @@ public class JpaConsentStore implements ConsentStore {
     @Override
     public Optional<Consent> findById(String consentId) {
         return repository.findById(consentId).map(ConsentJpaEntity::toDomain);
+    }
+
+    @Override
+    public List<Consent> lockDueForExpiry(Instant now, int limit) {
+        return repository.lockDueForExpiry(now, limit).stream()
+                .map(ConsentJpaEntity::toDomain)
+                .toList();
     }
 
     @Override

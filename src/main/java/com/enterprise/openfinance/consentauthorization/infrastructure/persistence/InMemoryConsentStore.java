@@ -1,11 +1,13 @@
 package com.enterprise.openfinance.consentauthorization.infrastructure.persistence;
 
 import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
+import com.enterprise.openfinance.consentauthorization.domain.model.ConsentStatus;
 import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentStore;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -27,6 +29,17 @@ public class InMemoryConsentStore implements ConsentStore {
     @Override
     public Optional<Consent> findById(String consentId) {
         return Optional.ofNullable(store.get(consentId));
+    }
+
+    @Override
+    public List<Consent> lockDueForExpiry(Instant now, int limit) {
+        return store.values().stream()
+                .filter(consent -> consent.getStatus() == ConsentStatus.PENDING
+                        || consent.getStatus() == ConsentStatus.AUTHORIZED)
+                .filter(consent -> consent.isExpired(now))
+                .sorted(java.util.Comparator.comparing(Consent::getExpiresAt))
+                .limit(limit)
+                .toList();
     }
 
     @Override

@@ -35,6 +35,7 @@ Migrations are in `src/main/resources/db/migration`:
 - `V4` separates the requested accounts from the selected accounts.
 - `V5` adds outbox failure handling.
 - `V6` adds `outbox_event.park_counted` so every park is counted once in `outbox_parked_events_total`.
+- `V7` adds the partial index `ix_consents_expiry_due` for the expiry sweep.
 - `R__runtime_role_grants.sql` grants the runtime role DML.
 
 The service never reads monolith tables, and the monolith must not read `sc_of_consent_authorization`.
@@ -120,6 +121,10 @@ Monolith codes expire within minutes (`authorization-code-ttl`), so step 4 norma
 Every topic keeps 90 days with `cleanup.policy=delete`, and the service refuses a consent whose `expiresAt` is more than 90 days after creation. A consumer that replays from the earliest offset therefore sees the latest event of every consent still in force.
 
 Monolith consents may live longer. Reconciliation lists them as `info|active-beyond-topic-retention|<id> expires <date>`. Before step 5, ask the platform to raise `retention.ms` on the four topics to cover the latest listed date. Return it to `7776000000` after that date.
+
+### Consent expiry sweep
+
+Each replica runs the expiry sweep every `OPENFINANCE_CONSENT_EXPIRY_SWEEP_INTERVAL` (default `PT1M`, first run one minute after start). It takes due PENDING and AUTHORIZED consents in pages of 100 (`FOR UPDATE SKIP LOCKED`, one transaction per page, at most 50 pages per run), sets them EXPIRED and writes one `evt.of.consent.expired.v1` row per consent with the state change. With the relay off (steps 1 to 4) those events wait in the outbox like any other. After the step 4 backfill, consents the monolith left past their expiry are expired by the first sweep; that is expected. Switch it off only for an incident (`OPENFINANCE_CONSENT_EXPIRY_SWEEP_ENABLED=false`): reads still expire a consent on the spot, but consumers then learn of an expiry only when somebody reads the consent. A failing page is logged (`Consent expiry sweep stopped`) and retried on the next run.
 
 ## 6. Outbox operations (ADR-021 decision 4)
 
