@@ -46,9 +46,11 @@ public class DirectoryAccountOwnershipAdapter implements AccountOwnershipPort {
             status = http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new AccountDirectoryUnavailableException("account directory call interrupted", e);
+            throw new AccountDirectoryUnavailableException("account directory call interrupted");
         } catch (IOException | RuntimeException e) {
-            throw new AccountDirectoryUnavailableException("account directory unreachable", e);
+            // The cause is dropped on purpose: transport messages can echo the request URI,
+            // which holds the customer and account ids. Only the exception class is kept.
+            throw new AccountDirectoryUnavailableException("account directory unreachable (" + e.getClass().getSimpleName() + ")");
         }
         return switch (status) {
             case 200 -> true;

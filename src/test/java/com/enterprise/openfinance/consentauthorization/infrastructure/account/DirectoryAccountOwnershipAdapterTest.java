@@ -16,6 +16,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** Real HTTP against a local stub directory: 200 owned, 404 not owned, anything else fails closed. */
 class DirectoryAccountOwnershipAdapterTest {
@@ -81,7 +84,7 @@ class DirectoryAccountOwnershipAdapterTest {
 
         assertThatThrownBy(() -> adapter(Duration.ofMillis(200)).isOwnedBy("CUST-1", "ACC-1"))
                 .isInstanceOf(AccountDirectoryUnavailableException.class)
-                .hasMessage("account directory unreachable");
+                .hasMessage("account directory unreachable (HttpTimeoutException)");
     }
 
     @Test
@@ -90,6 +93,24 @@ class DirectoryAccountOwnershipAdapterTest {
 
         assertThatThrownBy(() -> adapter(Duration.ofMillis(500)).isOwnedBy("CUST-1", "ACC-1"))
                 .isInstanceOf(AccountDirectoryUnavailableException.class);
+    }
+
+    @Test
+    void transportErrorsNeverCarryTheCustomerOrAccountIdIntoExceptionMessages() throws Exception {
+        HttpClient failing = mock(HttpClient.class);
+        when(failing.send(any(), any())).thenThrow(
+                new IOException("GET http://directory/customers/CUST-SECRET-7/accounts/ACC-SECRET-9 failed"));
+        DirectoryAccountOwnershipAdapter adapter = new DirectoryAccountOwnershipAdapter(
+                failing, URI.create("http://directory"), Duration.ofSeconds(1));
+
+        assertThatThrownBy(() -> adapter.isOwnedBy("CUST-SECRET-7", "ACC-SECRET-9"))
+                .isInstanceOf(AccountDirectoryUnavailableException.class)
+                .hasMessage("account directory unreachable (IOException)")
+                .satisfies(e -> {
+                    java.io.StringWriter out = new java.io.StringWriter();
+                    e.printStackTrace(new java.io.PrintWriter(out));
+                    assertThat(out.toString()).doesNotContain("CUST-SECRET-7").doesNotContain("ACC-SECRET-9");
+                });
     }
 
     @Test

@@ -83,7 +83,15 @@ class ConsentPersistenceH2IntegrationTest {
         stale.revoke("late", Instant.now());
         assertThatThrownBy(() -> new TransactionTemplate(transactionManager)
                 .executeWithoutResult(status -> consentStore.save(stale)))
-                .isInstanceOf(ObjectOptimisticLockingFailureException.class);
+                .isInstanceOf(ObjectOptimisticLockingFailureException.class)
+                .satisfies(e -> assertThat(stackTrace(e)).as("no consent id in exception messages")
+                        .doesNotContain(created.getConsentId()));
+    }
+
+    private static String stackTrace(Throwable e) {
+        java.io.StringWriter out = new java.io.StringWriter();
+        e.printStackTrace(new java.io.PrintWriter(out));
+        return out.toString();
     }
 
     @Test

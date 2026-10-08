@@ -3,6 +3,7 @@ package com.enterprise.openfinance.consentauthorization.infrastructure.persisten
 import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
 import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentStore;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Repository;
 
@@ -23,6 +24,11 @@ public class JpaConsentStore implements ConsentStore {
         this.repository = repository;
     }
 
+    /** No consent id in the message: exception messages are not masked like logs are. */
+    private static ObjectOptimisticLockingFailureException concurrentUpdate() {
+        return new ObjectOptimisticLockingFailureException("consent was changed concurrently", null);
+    }
+
     /**
      * Saves and flushes, so the returned consent carries the version the row has
      * after this change (the event's aggregateVersion). A consent loaded at an
@@ -33,13 +39,17 @@ public class JpaConsentStore implements ConsentStore {
         ConsentJpaEntity entity = repository.findById(consent.getConsentId())
                 .map(existing -> {
                     if (existing.getVersion() != consent.getVersion()) {
-                        throw new ObjectOptimisticLockingFailureException(ConsentJpaEntity.class, consent.getConsentId());
+                        throw concurrentUpdate();
                     }
                     existing.merge(consent);
                     return existing;
                 })
                 .orElseGet(() -> ConsentJpaEntity.fromDomain(consent));
-        return repository.saveAndFlush(entity).toDomain();
+        try {
+            return repository.saveAndFlush(entity).toDomain();
+        } catch (OptimisticLockingFailureException e) {
+            throw concurrentUpdate(); // Hibernate's message names the entity id
+        }
     }
 
     @Override
