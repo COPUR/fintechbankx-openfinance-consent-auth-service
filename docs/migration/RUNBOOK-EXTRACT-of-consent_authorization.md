@@ -129,7 +129,7 @@ Alerts. The metrics carry the common tags `app=<service account>` and `service`.
 
 | Metric | Alert |
 |---|---|
-| `outbox_oldest_pending_age_seconds` | **Page the Consent and Authorization Squad** when it stays above 300 for 10 minutes (proposed threshold) |
+| `outbox_oldest_pending_age_seconds` | **Critical page** to the owning squad when `max(outbox_oldest_pending_age_seconds) > 900` for 5 minutes; a warning on any `increase(outbox_send_failures_total[10m]) > 0` (platform rule for every relay, keyed by the `fintechbankx.io/service-id` pod label) |
 | `outbox_send_failures_total{exception}` | Ticket when it rises; the tag is the exception class only |
 | `outbox_relay_halted` | Shows the relay is backing off; read it together with the age alert |
 | `outbox_parked_events` | Ticket when above 0 |
