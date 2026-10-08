@@ -89,6 +89,8 @@ class OutboxRelayTest {
         assertThat(OutboxRelay.isPayloadError(new ClusterAuthorizationException("denied"))).isFalse();
         assertThat(OutboxRelay.isPayloadError(new org.apache.kafka.common.errors.TimeoutException("no broker"))).isFalse();
         assertThat(OutboxRelay.isPayloadError(new NetworkException("down"))).isFalse();
+        assertThat(OutboxRelay.isPayloadError(
+            new org.apache.kafka.common.errors.UnknownTopicOrPartitionException("evt.of.consent.created.v1"))).isFalse();
         assertThat(OutboxRelay.isPayloadError(new IllegalStateException("unknown"))).isFalse();
     }
 
@@ -111,6 +113,34 @@ class OutboxRelayTest {
             assertThat(row.getLastError()).isNull();
         }
         assertThat(relay.isHalted()).isTrue();
+        verify(kafka, times(1)).send(any(ProducerRecord.class));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"UnknownTopicOrPartitionException", "TimeoutException"})
+    void aMissingTopicOrATimeoutStopsTheBatchWithNothingMarked(String error) {
+        MutableClock clock = new MutableClock(NOW);
+        OutboxRelay stoppingRelay = new OutboxRelay(outbox, kafka, transactions, clock, 50, Duration.ofSeconds(1),
+            Duration.ofDays(7), OutboxRelay.RetryPolicy.DEFAULT, new SimpleMeterRegistry());
+        OutboxEventJpaEntity a = row("CONSENT-A");
+        OutboxEventJpaEntity b = row("CONSENT-B");
+        Exception cause = error.equals("TimeoutException")
+            ? new org.apache.kafka.common.errors.TimeoutException("Expiring 1 record(s)")
+            : new org.apache.kafka.common.errors.UnknownTopicOrPartitionException("evt.of.consent.created.v1");
+        when(outbox.tryRelayLock(anyLong())).thenReturn(true);
+        when(outbox.findRelayableBatch(anyInt())).thenReturn(List.of(a, b));
+        when(kafka.send(any(ProducerRecord.class))).thenReturn(CompletableFuture.failedFuture(cause));
+
+        assertThat(stoppingRelay.relayOnce()).isZero();
+
+        for (OutboxEventJpaEntity row : List.of(a, b)) {
+            assertThat(row.getStatus()).isEqualTo("PENDING");
+            assertThat(row.getParkedAt()).isNull();
+            assertThat(row.getAttempts()).isZero();
+            assertThat(row.getLastError()).isNull();
+        }
+        assertThat(stoppingRelay.isHalted()).as("backing off").isTrue();
+        assertThat(stoppingRelay.relayOnce()).as("inside the 1 s back-off: no attempt").isZero();
         verify(kafka, times(1)).send(any(ProducerRecord.class));
     }
 
