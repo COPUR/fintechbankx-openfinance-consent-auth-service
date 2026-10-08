@@ -3,7 +3,7 @@ pipeline {
     options { timestamps() }
 
     environment {
-        SERVICE_DIR = 'services/openfinance-consent-authorization-service'
+        SERVICE_DIR = '.'
         IMAGE_NAME = 'openfinance-consent-authorization-service:' + (env.GIT_COMMIT ?: 'local')
         STRICT_DEPRECATED_ROOTS = 'true'
     }
@@ -59,12 +59,7 @@ pipeline {
                 sh '''
                   set -euo pipefail
                   if command -v docker >/dev/null 2>&1; then
-                    DOCKERFILE="${SERVICE_DIR}/infrastructure/Dockerfile"
-                    if [ -f "${DOCKERFILE}" ]; then
-                      docker build -t "${IMAGE_NAME}" -f "${DOCKERFILE}" "${SERVICE_DIR}"
-                    else
-                      docker build -t "${IMAGE_NAME}" "${SERVICE_DIR}"
-                    fi
+                    docker build -t "${IMAGE_NAME}" "${SERVICE_DIR}"
                   else
                     echo "docker not installed; skipping image build"
                   fi
