@@ -14,6 +14,7 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.net.URI;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -25,7 +26,8 @@ import java.util.Map;
  * by caller, so there are no role or client exemptions; /api/v1/** is not
  * filtered. Runs after bearer-token authentication; not a Spring bean so that it
  * only joins the consent API filter chain. The expected htu is the configured public
- * base URL plus the request path, never a URL rebuilt from Host or X-Forwarded-*.
+ * base URL plus the request path, never a URL rebuilt from Host or X-Forwarded-*;
+ * both compare after RFC 9449 section 4.3 normalisation (DpopProofValidator.normalize).
  */
 public class DpopProofFilter extends OncePerRequestFilter {
 
@@ -41,10 +43,21 @@ public class DpopProofFilter extends OncePerRequestFilter {
         this.objectMapper = objectMapper;
     }
 
+    /**
+     * Decides on the decoded path, the one Spring MVC routes on: testing the raw URI
+     * would let /open-financ%65/... reach the TPP controllers without a proof check.
+     * A path that does not decode is filtered (fail closed).
+     */
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = request.getRequestURI().substring(request.getContextPath().length());
-        return !path.startsWith(DPOP_PATH_PREFIX);
+        String raw = request.getRequestURI().substring(request.getContextPath().length());
+        String path;
+        try {
+            path = URI.create("http://localhost" + raw).getPath();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        return path != null && !path.startsWith(DPOP_PATH_PREFIX);
     }
 
     @Override

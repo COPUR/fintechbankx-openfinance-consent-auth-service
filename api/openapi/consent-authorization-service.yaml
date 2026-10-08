@@ -203,6 +203,17 @@ components:
       name: DPoP
       in: header
       required: true
+      description: >-
+        DPoP proof JWT (RFC 9449) for this request. htm is the HTTP method; htu is
+        the public gateway origin (DPOP_PUBLIC_BASE_URL of the deployment, e.g.
+        https://api.example.com) plus the request path, without query and
+        fragment. htu and the request URI compare as RFC 9449 section 4.3
+        requires: scheme and host case-insensitively, the default port omitted or
+        explicit, and percent-encoded unreserved characters (ALPHA, DIGIT, "-",
+        ".", "_", "~") equal to their literal form. Other percent-encodings are
+        compared with case-insensitive hex digits and are never decoded, so %2F
+        does not match "/". Host and X-Forwarded-* headers do not change the
+        expected htu.
       schema:
         type: string
     InteractionId:

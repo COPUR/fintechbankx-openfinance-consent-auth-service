@@ -69,7 +69,8 @@ public class DpopProofValidator {
             throw new DpopValidationException("DPoP proof htm does not match the request method");
         }
         Object htu = claims.getClaim("htu");
-        if (!(htu instanceof String htuValue) || !normalize(htuValue).equals(normalize(requestUri))) {
+        String expected = normalize(requestUri);
+        if (!(htu instanceof String htuValue) || expected == null || !expected.equals(normalize(htuValue))) {
             throw new DpopValidationException("DPoP proof htu does not match the request URI");
         }
         Instant issuedAt = issuedAt(claims);
@@ -143,6 +144,16 @@ public class DpopProofValidator {
     }
 
     /** Scheme and host lower-cased, default port dropped, query and fragment ignored (RFC 9449 section 4.3). */
+    /**
+     * RFC 9449 section 4.3: htu and the request URI compare after RFC 3986 syntax-based
+     * normalisation (section 6.2.2) and scheme-based normalisation (section 6.2.3),
+     * without query and fragment. Scheme and host are lower-cased, the default port is
+     * dropped, an empty path is "/", percent-encoded unreserved characters are decoded
+     * and the hex digits of every other percent-encoding are upper-cased (so %2F stays
+     * distinct from "/"). Dot segments are not removed: the Spring Security firewall
+     * already refuses such request paths. Returns null for a malformed URI, which then
+     * matches nothing.
+     */
     static String normalize(String uri) {
         try {
             URI parsed = URI.create(uri.trim());
@@ -151,10 +162,39 @@ public class DpopProofValidator {
             int port = parsed.getPort();
             boolean defaultPort = port == -1 || ("https".equals(scheme) && port == 443) || ("http".equals(scheme) && port == 80);
             String path = parsed.getRawPath() == null || parsed.getRawPath().isEmpty() ? "/" : parsed.getRawPath();
-            return scheme + "://" + host + (defaultPort ? "" : ":" + port) + path;
+            return scheme + "://" + host + (defaultPort ? "" : ":" + port) + normalizePercentEncoding(path);
         } catch (IllegalArgumentException e) {
-            return "";
+            return null;
         }
+    }
+
+    /** Decodes percent-encoded unreserved characters; upper-cases the hex of the others. */
+    static String normalizePercentEncoding(String rawPath) {
+        StringBuilder out = new StringBuilder(rawPath.length());
+        for (int i = 0; i < rawPath.length(); i++) {
+            char c = rawPath.charAt(i);
+            if (c != '%') {
+                out.append(c);
+                continue;
+            }
+            if (i + 2 >= rawPath.length()) {
+                throw new IllegalArgumentException("truncated percent-encoding");
+            }
+            String hex = rawPath.substring(i + 1, i + 3);
+            char decoded = (char) Integer.parseInt(hex, 16);
+            if (isUnreserved(decoded)) {
+                out.append(decoded);
+            } else {
+                out.append('%').append(hex.toUpperCase(Locale.ROOT));
+            }
+            i += 2;
+        }
+        return out.toString();
+    }
+
+    private static boolean isUnreserved(char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                || c == '-' || c == '.' || c == '_' || c == '~';
     }
 
     static String sha256Base64Url(String value) {
