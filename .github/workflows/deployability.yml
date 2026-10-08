@@ -83,11 +83,24 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # The monolith's account bindings live in the data services' MongoDB.
+      mongo:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping: 1})'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       PGHOST: localhost
       PGUSER: backfill
       PGPASSWORD: backfill
+      MONGO_URI: mongodb://localhost:27017/
     steps:
       - uses: actions/checkout@v4
-      - name: Rehearse monolith-to-service consent backfill, UPSERT re-runs and reconciliation
+      - name: Install the MongoDB driver used by db/backfill/export_mongo_bindings.py
+        run: python3 -m pip install --user pymongo==4.10.1
+      - name: Rehearse the consent data split (roles, Mongo bindings, re-runs, conflicts, reconciliation)
         run: scripts/migration/verify-backfill.sh

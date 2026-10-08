@@ -6,10 +6,21 @@
 -- since the last run are updated (UPSERT), unchanged rows are left alone.
 --
 -- Merge rules (see docs/migration/RUNBOOK-EXTRACT-of-consent_authorization.md):
---   consents          UPSERT when the service row is older (lower version) or
---                     differs at the same version. A row the service already
---                     moved past (higher version) is never overwritten.
---   consent_scopes    insert only; scopes are fixed when a consent is created.
+--   consents          UPDATE only when the monolith row has a HIGHER version and the
+--                     service row is not terminal (REVOKED, EXPIRED). Equal versions
+--                     are never overwritten: equal version with different content is
+--                     a conflict that 03_reconcile.sql reports and fails on. A row the
+--                     service moved past (higher version) or ended is left alone.
+--   consent_scopes    insert only; scopes are fixed when a consent is created;
+--   consent_scopes    exported normalised (upper case, separators removed), the
+--                     form the service stores and publishes.
+--   consent_accounts  the bindings the monolith's data services enforce today,
+--                     from MongoDB (backfill_stage.consent_account_bindings). Insert
+--                     only, for consents whose service row equals the monolith row,
+--                     that are no longer PENDING and that have no binding yet; when
+--                     two sources disagree on a consent nothing is bound (fail
+--                     closed) and 03 reports it. The same agreed set is recorded in
+--                     consent_requested_accounts for every status.
 --   codes             only unexpired codes are staged; unconsumed ones are
 --                     inserted, and a code consumed in the monolith is marked
 --                     consumed here. A consumed code is never made usable again.
@@ -20,6 +31,7 @@
 --                     monolith row; topic/eventType by status; eventId is
 --                     md5('elms-consent-backfill:' || consent_id || ':' || status)::uuid,
 --                     so a re-run adds nothing and a later status adds one event.
+--                     accountIds = the bound accounts above.
 
 \set ON_ERROR_STOP on
 
@@ -59,13 +71,42 @@ ON CONFLICT (consent_id) DO UPDATE
        revocation_reason = excluded.revocation_reason,
        version           = excluded.version
  WHERE t.version < excluded.version
-    OR (t.version = excluded.version
-        AND (t.customer_id, t.participant_id, t.purpose, t.status, t.created_at, t.expires_at,
-             t.authorized_at, t.revoked_at, t.revocation_reason)
-            IS DISTINCT FROM
-            (excluded.customer_id, excluded.participant_id, excluded.purpose, excluded.status,
-             excluded.created_at, excluded.expires_at, excluded.authorized_at, excluded.revoked_at,
-             excluded.revocation_reason));
+   AND t.status NOT IN ('REVOKED', 'EXPIRED');
+
+-- Bindings: one agreed set per consent across the Mongo sources.
+CREATE TEMP TABLE agreed_bindings ON COMMIT DROP AS
+WITH per_source AS (
+    SELECT consent_id, source, array_agg(account_id ORDER BY account_id) AS accounts
+      FROM backfill_stage.consent_account_bindings
+     GROUP BY consent_id, source
+)
+SELECT consent_id, min(accounts) AS accounts
+  FROM per_source
+ GROUP BY consent_id
+HAVING count(DISTINCT accounts) = 1;
+
+-- The monolith had no separate PSU selection: its binding is what the participant
+-- asked for, so it is always recorded as the request. It becomes the grant only
+-- once the consent left PENDING (the PSU authorized it in the monolith); a
+-- PENDING consent grants nothing until the PSU selects accounts in the service.
+INSERT INTO consent_requested_accounts (consent_id, account_id)
+SELECT c.consent_id, unnest(b.accounts)
+  FROM agreed_bindings b
+  JOIN consents c ON c.consent_id = b.consent_id
+  JOIN backfill_stage.consents s
+    ON s.consent_id = c.consent_id AND s.version = c.version AND s.status = c.status
+ WHERE NOT EXISTS (SELECT 1 FROM consent_requested_accounts r WHERE r.consent_id = c.consent_id)
+ON CONFLICT (consent_id, account_id) DO NOTHING;
+
+INSERT INTO consent_accounts (consent_id, account_id)
+SELECT c.consent_id, unnest(b.accounts)
+  FROM agreed_bindings b
+  JOIN consents c ON c.consent_id = b.consent_id
+  JOIN backfill_stage.consents s
+    ON s.consent_id = c.consent_id AND s.version = c.version AND s.status = c.status
+ WHERE c.status <> 'PENDING'
+   AND NOT EXISTS (SELECT 1 FROM consent_accounts a WHERE a.consent_id = c.consent_id)
+ON CONFLICT (consent_id, account_id) DO NOTHING;
 
 INSERT INTO consent_scopes (consent_id, scope)
 SELECT sc.consent_id, sc.scope
@@ -131,7 +172,12 @@ WITH migrated AS (
            'backfill:elms-consent:' || c.consent_id AS correlation_id
       FROM consents c
       JOIN backfill_stage.consents s
-        ON s.consent_id = c.consent_id AND s.version = c.version AND s.status = c.status
+        ON s.consent_id = c.consent_id AND s.version = c.version
+       AND (s.customer_id, s.participant_id, s.purpose, s.status, s.created_at, s.expires_at,
+            s.authorized_at, s.revoked_at, s.revocation_reason)
+           IS NOT DISTINCT FROM
+           (c.customer_id, c.participant_id, c.purpose, c.status, c.created_at, c.expires_at,
+            c.authorized_at, c.revoked_at, c.revocation_reason)
 )
 INSERT INTO outbox_event (
     event_id, aggregate_type, aggregate_id, aggregate_version, event_type, topic, payload,

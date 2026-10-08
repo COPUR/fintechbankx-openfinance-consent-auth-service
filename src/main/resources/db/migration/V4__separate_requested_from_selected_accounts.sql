@@ -5,7 +5,8 @@
 -- Rows written to consent_accounts before this migration came from the TPP's
 -- create request and were never confirmed by the PSU or checked for ownership.
 -- They move to consent_requested_accounts, so they no longer grant access; an
--- affected AUTHORIZED consent covers no accounts until the PSU re-authorizes.
+-- affected AUTHORIZED consent covers no accounts (its selection cannot be
+-- changed once authorized), so the TPP has to request a new consent.
 -- (Monolith consents carried no bindings in PostgreSQL; their PSU-made bindings
 -- are backfilled from the data services' Mongo collections, see db/backfill.)
 

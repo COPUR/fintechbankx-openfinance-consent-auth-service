@@ -69,3 +69,12 @@ CREATE TABLE backfill_stage.internal_system_secrets (
     created_at     TIMESTAMPTZ  NOT NULL,
     updated_at     TIMESTAMPTZ  NOT NULL
 );
+
+-- Consent -> account bindings exported from the data services' MongoDB
+-- (export_mongo_bindings.py). source = <database>.<collection>.
+CREATE TABLE backfill_stage.consent_account_bindings (
+    source     VARCHAR(160) NOT NULL,
+    consent_id VARCHAR(80)  NOT NULL,
+    account_id VARCHAR(64)  NOT NULL,
+    PRIMARY KEY (source, consent_id, account_id)
+);
