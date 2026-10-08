@@ -70,8 +70,8 @@ jobs:
           --health-retries 10
     env:
       # PostgreSQL integration tests (Flyway, optimistic locking, single-use code
-      # exchange under row locks, outbox) run against this database; they skip
-      # when TEST_DB_URL is unset.
+      # exchange under row locks, outbox) run against this database; in CI they
+      # fail, not skip, when TEST_DB_URL is unset (PostgresTestDatabase).
       TEST_DB_URL: jdbc:postgresql://localhost:5432/db_of_consent_authorization_test
       TEST_DB_USERNAME: consent_test
       TEST_DB_PASSWORD: consent_test
