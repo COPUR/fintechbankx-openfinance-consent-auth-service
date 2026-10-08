@@ -32,7 +32,9 @@ jobs:
         shell: bash
         run: |
           if [ -f build.gradle ] || [ -f settings.gradle ] || [ -f gradlew ]; then
-            if ! gradle --no-daemon clean assemble -x test; then
+            GRADLE=gradle
+            if [ -x ./gradlew ]; then GRADLE=./gradlew; fi
+            if ! $GRADLE --no-daemon clean assemble -x test; then
               if [ -f .ci/allow-gradle-fail ]; then
                 echo "Gradle build failed but .ci/allow-gradle-fail is present; continuing."
               else
@@ -52,6 +54,27 @@ jobs:
   test:
     name: ci/test
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: db_of_consent_authorization_test
+          POSTGRES_USER: consent_test
+          POSTGRES_PASSWORD: consent_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U consent_test -d db_of_consent_authorization_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # PostgreSQL integration tests (Flyway, optimistic locking, single-use code
+      # exchange under row locks, outbox) run against this database; they skip
+      # when TEST_DB_URL is unset.
+      TEST_DB_URL: jdbc:postgresql://localhost:5432/db_of_consent_authorization_test
+      TEST_DB_USERNAME: consent_test
+      TEST_DB_PASSWORD: consent_test
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -69,11 +92,37 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Run tests
+      - name: ADR-029 - behaviour changes ship with tests
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          NO_BEHAVIOUR_CHANGE: ${{ contains(github.event.pull_request.labels.*.name, 'no-behaviour-change') }}
+        run: |
+          changed="$(git diff --name-only "origin/${BASE_REF}...HEAD")"
+          main_changes="$(echo "$changed" | grep -E '^src/main/' || true)"
+          test_changes="$(echo "$changed" | grep -E '^src/test/' || true)"
+          if [ -n "$main_changes" ] && [ -z "$test_changes" ]; then
+            if [ "$NO_BEHAVIOUR_CHANGE" = "true" ]; then
+              echo "src/main changed without src/test changes; allowed by label no-behaviour-change."
+            else
+              echo "ADR-029: this PR changes src/main but no file under src/test:"
+              echo "$main_changes"
+              echo "Add or update tests, or label the PR no-behaviour-change if behaviour is unchanged."
+              exit 1
+            fi
+          else
+            echo "ADR-029 test-change check passed."
+          fi
+
+      - name: Run tests and quality gates
         shell: bash
         run: |
           if [ -f build.gradle ] || [ -f settings.gradle ] || [ -f gradlew ]; then
-            if ! gradle --no-daemon test; then
+            GRADLE=gradle
+            if [ -x ./gradlew ]; then GRADLE=./gradlew; fi
+            # check = tests (unit, integration, PostgreSQL), ArchUnit rules and JaCoCo coverage gate.
+            if ! $GRADLE --no-daemon check; then
               if [ -f .ci/allow-gradle-fail ]; then
                 echo "Gradle test failed but .ci/allow-gradle-fail is present; continuing."
               else
