@@ -11,7 +11,6 @@ import com.enterprise.openfinance.consentauthorization.domain.port.out.Authoriza
 import com.enterprise.openfinance.consentauthorization.domain.exception.OAuthProtocolException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.util.UriComponentsBuilder;
 
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -83,11 +82,8 @@ public class AuthorizationCodePkceService implements PkceAuthorizationUseCase {
 
         authorizationCodeStore.save(grant);
 
-        String redirectUri = UriComponentsBuilder.fromUriString(command.redirectUri())
-                .queryParam("code", code)
-                .queryParamIfPresent("state", java.util.Optional.ofNullable(command.state()).filter(value -> !value.isBlank()))
-                .build(true)
-                .toUriString();
+        String redirectUri = RedirectQuery.append(command.redirectUri(),
+                RedirectQuery.of("code", code, "state", command.state()));
 
         return new AuthorizationRedirect(code, command.state(), redirectUri, expiresAt);
     }
