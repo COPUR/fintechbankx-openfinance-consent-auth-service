@@ -74,6 +74,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Tag("integration")
 @SpringBootTest(properties = {
         "openfinance.outbox.relay.enabled=false",
+        // The tests drive the expiry sweep themselves (ConsentExpiryUseCase).
+        "openfinance.consent.expiry-sweep.enabled=false",
         "openfinance.security.dpop.replay-store=database",
         "openfinance.security.dpop.public-base-url=http://localhost",
         "openfinance.internal.security.jwt-hmac-secret=0123456789abcdef0123456789abcdef" // gitleaks:allow (test-only HMAC fixture)
@@ -97,6 +99,7 @@ class ConsentDurabilityPostgresIntegrationTest {
     @Autowired private ConsentManagementUseCase consentManagement;
     @Autowired private PkceAuthorizationUseCase pkceAuthorization;
     @Autowired private ConsentStore consentStore;
+    @Autowired private com.enterprise.openfinance.consentauthorization.domain.port.in.ConsentExpiryUseCase consentExpiry;
     @Autowired private ConsentEventPort consentEventPort;
     @Autowired private InternalTokenSessionPort tokenSessionPort;
     @Autowired private SpringDataOutboxRepository outbox;
@@ -326,6 +329,62 @@ class ConsentDurabilityPostgresIntegrationTest {
         relay.relayOnce();
         assertThat(meters.get("outbox.parked.events").tag("exception", "OperatorPark").counter().count())
                 .as("a park after a replay is counted again").isEqualTo(2.0);
+    }
+
+    @Test
+    void theExpirySweepEmitsExactlyOneExpiredEventWithoutAnyRead() {
+        Consent authorized = consentManagement.createConsent(command("CUST-SWEEP-1", Set.of()));
+        consentManagement.authorizeConsent(new AuthorizeConsentCommand(authorized.getConsentId(), Set.of("ACC-1")));
+        Consent pending = consentManagement.createConsent(command("CUST-SWEEP-2", Set.of()));
+        Consent stillValid = consentManagement.createConsent(command("CUST-SWEEP-3", Set.of()));
+        backdateExpiry(authorized.getConsentId());
+        backdateExpiry(pending.getConsentId());
+
+        assertThat(consentExpiry.expireDueConsents(50)).isEqualTo(2);
+        assertThat(consentExpiry.expireDueConsents(50)).as("a second sweep finds nothing").isZero();
+
+        assertThat(jdbc.queryForList("select consent_id || ':' || status from " + SCHEMA + "consents order by consent_id",
+                String.class)).containsExactlyInAnyOrder(authorized.getConsentId() + ":EXPIRED",
+                pending.getConsentId() + ":EXPIRED", stillValid.getConsentId() + ":PENDING");
+        assertThat(jdbc.queryForList("select aggregate_id from " + SCHEMA + "outbox_event where topic = "
+                + "'evt.of.consent.expired.v1'", String.class))
+                .containsExactlyInAnyOrder(authorized.getConsentId(), pending.getConsentId());
+    }
+
+    @Test
+    void aConsentLockedByAnotherReplicaIsSkippedNotWaitedFor() throws Exception {
+        Consent locked = consentManagement.createConsent(command("CUST-SWEEP-LOCK", Set.of()));
+        Consent free = consentManagement.createConsent(command("CUST-SWEEP-FREE", Set.of()));
+        backdateExpiry(locked.getConsentId());
+        backdateExpiry(free.getConsentId());
+        java.util.concurrent.CountDownLatch rowLocked = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> otherReplica = executor.submit(() -> transactions.executeWithoutResult(status -> {
+                jdbc.queryForList("select consent_id from " + SCHEMA + "consents where consent_id = ? for update",
+                        locked.getConsentId());
+                rowLocked.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            rowLocked.await();
+            assertThat(consentExpiry.expireDueConsents(50)).as("only the row nobody holds").isEqualTo(1);
+            release.countDown();
+            otherReplica.get();
+        }
+
+        assertThat(consentExpiry.expireDueConsents(50)).as("the skipped row on the next sweep").isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from " + SCHEMA + "outbox_event where topic = "
+                + "'evt.of.consent.expired.v1'", Long.class)).isEqualTo(2);
+    }
+
+    private void backdateExpiry(String consentId) {
+        jdbc.update("update " + SCHEMA + "consents set created_at = now() - interval '2 hours', "
+                + "expires_at = now() - interval '1 minute' where consent_id = ?", consentId);
     }
 
     @Test

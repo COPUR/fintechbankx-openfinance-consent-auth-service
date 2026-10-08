@@ -82,6 +82,30 @@ class ConsentTest {
     }
 
     @Test
+    void expireIfDueMovesAnAuthorizedConsentToExpiredExactlyAtItsExpiry() {
+        Consent consent = Consent.create(command(Set.of("ReadAccounts"), NOW.plusSeconds(3600)), CLOCK);
+        consent.authorize(Set.of("ACC-1"), (customerId, accountId) -> true, NOW.plusSeconds(10));
+
+        assertThat(consent.expireIfDue(NOW.plusSeconds(3599))).as("one second before expiry").isFalse();
+        assertThat(consent.getStatus()).isEqualTo(ConsentStatus.AUTHORIZED);
+        assertThat(consent.expireIfDue(NOW.plusSeconds(3600))).as("at expiry").isTrue();
+        assertThat(consent.getStatus()).isEqualTo(ConsentStatus.EXPIRED);
+        assertThat(consent.expireIfDue(NOW.plusSeconds(3601))).as("already expired: no second transition").isFalse();
+    }
+
+    @Test
+    void expireIfDueMovesAPendingConsentButNeverARevokedOne() {
+        Consent pending = Consent.create(command(Set.of("ReadAccounts"), NOW.plusSeconds(60)), CLOCK);
+        Consent revoked = Consent.create(command(Set.of("ReadAccounts"), NOW.plusSeconds(60)), CLOCK);
+        revoked.revoke("PSU withdrew", NOW.plusSeconds(5));
+
+        assertThat(pending.expireIfDue(NOW.plusSeconds(61))).isTrue();
+        assertThat(pending.getStatus()).isEqualTo(ConsentStatus.EXPIRED);
+        assertThat(revoked.expireIfDue(NOW.plusSeconds(61))).isFalse();
+        assertThat(revoked.getStatus()).isEqualTo(ConsentStatus.REVOKED);
+    }
+
+    @Test
     void shouldRequireRevocationReason() {
         Consent consent = Consent.create(command(Set.of("ReadAccounts"), NOW.plusSeconds(3600)), CLOCK);
 
