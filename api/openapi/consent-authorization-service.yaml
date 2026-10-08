@@ -2,7 +2,12 @@ openapi: 3.0.3
 info:
   title: Consent and Authorization Service API
   version: 0.1.0
-  description: API to create, authorize, list, and revoke consents.
+  description: >-
+    API to create, authorize, list, and revoke consents. Every call needs a
+    Keycloak access token for audience svc-of-consent-authorization; TPP clients
+    present it with the DPoP scheme and a DPoP proof (RFC 9449). The caller is
+    derived from the token: a TPP sees and revokes only its own consents, only
+    the owning customer authorizes, and other consents answer 404.
 servers:
   - url: https://api.example.com/open-finance/v1
 paths:
@@ -194,6 +199,17 @@ components:
             type: string
         purpose:
           type: string
+        accountIds:
+          type: array
+          description: >-
+            Optional. Internal account ids the consent is restricted to (never raw
+            account numbers). Omitted or empty means no account-level binding.
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
         expiresAt:
           type: string
           format: date-time
@@ -217,6 +233,11 @@ components:
           type: string
         scopes:
           type: array
+          items:
+            type: string
+        accountIds:
+          type: array
+          description: Internal account ids the consent is restricted to; empty when not bound.
           items:
             type: string
         purpose:

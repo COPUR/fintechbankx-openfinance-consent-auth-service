@@ -1,0 +1,345 @@
+# AsyncAPI contract for svc-of-consent-authorization.
+# Status: Proposed. The provider repository owns this contract; the asyncapi catalog mirrors it.
+# Naming: docs/NAMING_CONVENTION_DDD_EDA_BUSINESS_CONTEXT.md (enterprise-architecture repository)
+# Validate: npx -y @asyncapi/cli@2.13.0 validate api/asyncapi/svc-of-consent-authorization.yaml
+# common/event-envelope.yaml is a verbatim copy of the catalog's shared envelope.
+asyncapi: 3.0.0
+id: urn:fintechbankx:asyncapi:svc-of-consent-authorization
+info:
+  title: svc-of-consent-authorization events
+  version: 1.0.0
+  description: |-
+    Consent facts published by svc-of-consent-authorization (repository fintechbankx-openfinance-consent-auth-service).
+
+    Status: Proposed. Owner: Consent and Authorization Squad, Open Finance Tribe. Event namespace: `evt.of.consent`.
+
+    Implementation status: implemented. ConsentManagementService raises ConsentLifecycleEvent after each saved state change;
+    OutboxConsentEventAdapter writes the envelope to sc_of_consent_authorization.outbox_event in the same transaction and
+    OutboxRelay publishes it. db/backfill enqueues one current-state event per consent migrated from the monolith.
+
+    Every message uses the standard envelope (common/event-envelope.yaml). Record key is the consentId (= aggregateId).
+    aggregateVersion is the consent row's optimistic-lock version after the change, monotonic per consent; because each
+    transition has its own topic, consumers must ignore an event whose aggregateVersion is not newer than the one they
+    stored. Consumers: the retail, corporate and insurance data services (consumer group
+    `cg.<service-id>.consent-projection.v1`, own DLQ `evt.of.<own-aggregate>.dlq.v1`). A consent is usable only when
+    status is AUTHORIZED and expiresAt is in the future.
+
+    Adding an optional field is a minor change; any removal, rename or type change is a new major version on a new topic
+    with dual-publish.
+  tags:
+  - name: open-finance
+  - name: evt.of.consent
+  x-service-id: svc-of-consent-authorization
+  x-event-namespace: evt.of.consent
+  x-owning-squad: Consent and Authorization Squad
+defaultContentType: application/json
+servers:
+  kafka:
+    host: '{bootstrapServers}'
+    protocol: kafka-secure
+    description: >-
+      FinTechBankX event platform. On AWS, Amazon MSK with TLS and IAM client authentication
+      (SASL_SSL / AWS_MSK_IAM) through the service's IRSA role; in-cluster Strimzi with TLS client certificates.
+    variables:
+      bootstrapServers:
+        description: Bootstrap servers, injected per environment by the platform.
+channels:
+  created:
+    address: evt.of.consent.created.v1
+    title: evt.of.consent.created.v1
+    description: OpenFinance.Consent.Created.v1. A TPP requested a consent; it awaits the customer's authorization.
+    messages:
+      ConsentCreated:
+        $ref: '#/components/messages/ConsentCreated'
+    bindings:
+      kafka:
+        topic: evt.of.consent.created.v1
+        partitions: 3
+        replicas: 3
+        topicConfiguration:
+          cleanup.policy:
+          - delete
+          retention.ms: 604800000
+          max.message.bytes: 1048576
+        bindingVersion: 0.5.0
+  authorized:
+    address: evt.of.consent.authorized.v1
+    title: evt.of.consent.authorized.v1
+    description: OpenFinance.Consent.Authorized.v1. The customer authorized the consent; it is usable until expiresAt.
+    messages:
+      ConsentAuthorized:
+        $ref: '#/components/messages/ConsentAuthorized'
+    bindings:
+      kafka:
+        topic: evt.of.consent.authorized.v1
+        partitions: 3
+        replicas: 3
+        topicConfiguration:
+          cleanup.policy:
+          - delete
+          retention.ms: 604800000
+          max.message.bytes: 1048576
+        bindingVersion: 0.5.0
+  revoked:
+    address: evt.of.consent.revoked.v1
+    title: evt.of.consent.revoked.v1
+    description: OpenFinance.Consent.Revoked.v1. The consent was revoked by the TPP or the customer; it can no longer be used.
+    messages:
+      ConsentRevoked:
+        $ref: '#/components/messages/ConsentRevoked'
+    bindings:
+      kafka:
+        topic: evt.of.consent.revoked.v1
+        partitions: 3
+        replicas: 3
+        topicConfiguration:
+          cleanup.policy:
+          - delete
+          retention.ms: 604800000
+          max.message.bytes: 1048576
+        bindingVersion: 0.5.0
+  expired:
+    address: evt.of.consent.expired.v1
+    title: evt.of.consent.expired.v1
+    description: OpenFinance.Consent.Expired.v1. The consent passed expiresAt and was marked EXPIRED.
+    messages:
+      ConsentExpired:
+        $ref: '#/components/messages/ConsentExpired'
+    bindings:
+      kafka:
+        topic: evt.of.consent.expired.v1
+        partitions: 3
+        replicas: 3
+        topicConfiguration:
+          cleanup.policy:
+          - delete
+          retention.ms: 604800000
+          max.message.bytes: 1048576
+        bindingVersion: 0.5.0
+operations:
+  publishConsentCreated:
+    action: send
+    title: Publish OpenFinance.Consent.Created.v1
+    summary: svc-of-consent-authorization publishes OpenFinance.Consent.Created.v1 through its transactional outbox.
+    channel:
+      $ref: '#/channels/created'
+    messages:
+    - $ref: '#/channels/created/messages/ConsentCreated'
+  publishConsentAuthorized:
+    action: send
+    title: Publish OpenFinance.Consent.Authorized.v1
+    summary: svc-of-consent-authorization publishes OpenFinance.Consent.Authorized.v1 through its transactional outbox.
+    channel:
+      $ref: '#/channels/authorized'
+    messages:
+    - $ref: '#/channels/authorized/messages/ConsentAuthorized'
+  publishConsentRevoked:
+    action: send
+    title: Publish OpenFinance.Consent.Revoked.v1
+    summary: svc-of-consent-authorization publishes OpenFinance.Consent.Revoked.v1 through its transactional outbox.
+    channel:
+      $ref: '#/channels/revoked'
+    messages:
+    - $ref: '#/channels/revoked/messages/ConsentRevoked'
+  publishConsentExpired:
+    action: send
+    title: Publish OpenFinance.Consent.Expired.v1
+    summary: svc-of-consent-authorization publishes OpenFinance.Consent.Expired.v1 through its transactional outbox.
+    channel:
+      $ref: '#/channels/expired'
+    messages:
+    - $ref: '#/channels/expired/messages/ConsentExpired'
+components:
+  schemas:
+    EventEnvelope:
+      $ref: ./common/event-envelope.yaml#/EventEnvelope
+    EventHeaders:
+      $ref: ./common/event-envelope.yaml#/EventHeaders
+    ConsentFactData:
+      type: object
+      description: >-
+        Current state of the consent after the change. Ids and facts only: no names, no raw account numbers
+        and no revocation free text.
+      additionalProperties: true
+      properties:
+        consentId:
+          type: string
+          minLength: 1
+          description: Consent id (same as aggregateId).
+        participantId:
+          type: string
+          minLength: 1
+          description: TPP (OAuth client) id that requested the consent.
+        customerId:
+          type: string
+          minLength: 1
+          description: The PSU's internal customer id.
+        scopes:
+          type: array
+          description: Normalised permission codes, sorted.
+          items:
+            type: string
+        accountIds:
+          type: array
+          description: Internal account ids the consent is bound to, sorted; empty when not bound to accounts.
+          items:
+            type: string
+        purpose:
+          type: string
+          description: Purpose code or text declared by the TPP.
+        status:
+          type: string
+          enum:
+          - PENDING
+          - AUTHORIZED
+          - REVOKED
+          - EXPIRED
+        expiresAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        authorizedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        revokedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      required:
+      - consentId
+      - participantId
+      - customerId
+      - scopes
+      - accountIds
+      - purpose
+      - status
+      - expiresAt
+      - createdAt
+      - authorizedAt
+      - revokedAt
+  messages:
+    ConsentCreated:
+      name: ConsentCreated
+      title: OpenFinance.Consent.Created.v1
+      summary: A TPP requested a consent; it awaits the customer's authorization.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/EventHeaders'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            eventType:
+              const: OpenFinance.Consent.Created.v1
+            producer:
+              const: svc-of-consent-authorization
+            data:
+              allOf:
+              - $ref: '#/components/schemas/ConsentFactData'
+              - type: object
+                properties:
+                  status:
+                    const: PENDING
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: aggregateId (consentId).
+          bindingVersion: 0.5.0
+      x-source-class: com.enterprise.openfinance.consentauthorization.domain.event.ConsentLifecycleEvent
+    ConsentAuthorized:
+      name: ConsentAuthorized
+      title: OpenFinance.Consent.Authorized.v1
+      summary: The customer authorized the consent; it is usable until expiresAt.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/EventHeaders'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            eventType:
+              const: OpenFinance.Consent.Authorized.v1
+            producer:
+              const: svc-of-consent-authorization
+            data:
+              allOf:
+              - $ref: '#/components/schemas/ConsentFactData'
+              - type: object
+                properties:
+                  status:
+                    const: AUTHORIZED
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: aggregateId (consentId).
+          bindingVersion: 0.5.0
+      x-source-class: com.enterprise.openfinance.consentauthorization.domain.event.ConsentLifecycleEvent
+    ConsentRevoked:
+      name: ConsentRevoked
+      title: OpenFinance.Consent.Revoked.v1
+      summary: The consent was revoked by the TPP or the customer; it can no longer be used.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/EventHeaders'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            eventType:
+              const: OpenFinance.Consent.Revoked.v1
+            producer:
+              const: svc-of-consent-authorization
+            data:
+              allOf:
+              - $ref: '#/components/schemas/ConsentFactData'
+              - type: object
+                properties:
+                  status:
+                    const: REVOKED
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: aggregateId (consentId).
+          bindingVersion: 0.5.0
+      x-source-class: com.enterprise.openfinance.consentauthorization.domain.event.ConsentLifecycleEvent
+    ConsentExpired:
+      name: ConsentExpired
+      title: OpenFinance.Consent.Expired.v1
+      summary: The consent passed expiresAt and was marked EXPIRED.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/EventHeaders'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            eventType:
+              const: OpenFinance.Consent.Expired.v1
+            producer:
+              const: svc-of-consent-authorization
+            data:
+              allOf:
+              - $ref: '#/components/schemas/ConsentFactData'
+              - type: object
+                properties:
+                  status:
+                    const: EXPIRED
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: aggregateId (consentId).
+          bindingVersion: 0.5.0
+      x-source-class: com.enterprise.openfinance.consentauthorization.domain.event.ConsentLifecycleEvent
