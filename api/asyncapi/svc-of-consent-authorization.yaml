@@ -40,8 +40,8 @@ info:
     - svc-of-banking-metadata (banking metadata), group cg.svc-of-banking-metadata.consent-projection.v1,
       DLQ evt.of.metadata.dlq.v1.
 
-    Payment services do not consume these topics. svc-pay-bulk-orchestration today, and the recurring-mandates service
-    once it is onboarded, check a consent synchronously with GET /api/v1/consents/{consentId} (internal API,
+    Payment services do not consume these topics. svc-pay-bulk-orchestration and svc-pay-recurring-mandates
+    check a consent synchronously with GET /api/v1/consents/{consentId} (internal API,
     api/openapi/consent-authorization-service-internal.yaml) at the moment they use it.
 
     Adding an optional field is a minor change; any removal, rename or type change is a new major version on a new topic
@@ -72,8 +72,8 @@ info:
   - service-id: svc-pay-bulk-orchestration
     status: allowed
     operation: GET /api/v1/consents/{consentId}
-  - service-id: recurring-mandates service
-    status: planned, added to the allow-list once confirmed
+  - service-id: svc-pay-recurring-mandates
+    status: allowed
     operation: GET /api/v1/consents/{consentId}
 defaultContentType: application/json
 servers:
