@@ -45,6 +45,14 @@ class HexagonalArchitectureTest {
                 .check(CLASSES);
     }
 
+    /** HTTP is an adapter concern: no Spring Web types (UriComponentsBuilder, ResponseEntity, ...) inside the hexagon. */
+    @Test
+    void applicationAndDomainDoNotDependOnSpringWeb() {
+        noClasses().that().resideInAnyPackage(concat(DOMAIN, APPLICATION))
+                .should().dependOnClassesThat().resideInAnyPackage("org.springframework.web..")
+                .check(CLASSES);
+    }
+
     @Test
     void controllersAndListenersUseInboundPortsNotApplicationServices() {
         noClasses().that().areAnnotatedWith(RestController.class)

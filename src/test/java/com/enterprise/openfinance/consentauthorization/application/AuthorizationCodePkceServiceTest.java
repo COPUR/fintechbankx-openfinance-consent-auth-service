@@ -31,6 +31,31 @@ class AuthorizationCodePkceServiceTest {
     private static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
 
     @Test
+    void redirectEncodesStateAndKeepsTheClientsQuery() {
+        ConsentManagementUseCase consentUseCase = Mockito.mock(ConsentManagementUseCase.class);
+        Mockito.when(consentUseCase.getConsent(Mockito.anyString())).thenReturn(Optional.of(consentIssuedTo("client-app")));
+        Mockito.when(consentUseCase.hasActiveConsentForScopes(Mockito.eq("CONSENT-100"), Mockito.any(Set.class)))
+                .thenReturn(true);
+        PkceService pkceService = new PkceService(payload -> {
+            try {
+                return java.security.MessageDigest.getInstance("SHA-256").digest(payload);
+            } catch (Exception exception) {
+                throw new IllegalStateException(exception);
+            }
+        }, new SecureRandom());
+        AuthorizationCodePkceService service = new AuthorizationCodePkceService(consentUseCase,
+                new InMemoryAuthorizationCodeStoreStub(), pkceService, PkceTokenPolicy.defaults(), CLOCK, new SecureRandom());
+        String challenge = pkceService.deriveS256CodeChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
+
+        var redirect = service.authorize(new AuthorizeWithPkceCommand("code", "client-app",
+                "https://tpp.example/callback?tenant=a1", "ReadAccounts", "x y&code=forged", "CONSENT-100",
+                challenge, "S256"));
+
+        assertThat(redirect.redirectUri()).isEqualTo("https://tpp.example/callback?tenant=a1&code=" + redirect.code()
+                + "&state=x%20y%26code%3Dforged");
+    }
+
+    @Test
     void shouldIssueAndExchangeAuthorizationCode() {
         ConsentManagementUseCase consentUseCase = Mockito.mock(ConsentManagementUseCase.class);
         Mockito.when(consentUseCase.getConsent(Mockito.anyString())).thenReturn(Optional.of(consentIssuedTo("client-app")));
