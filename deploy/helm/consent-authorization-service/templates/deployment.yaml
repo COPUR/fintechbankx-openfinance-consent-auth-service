@@ -75,10 +75,12 @@ spec:
                 name: {{ include "consent.name" . }}-internal-auth
             {{- end }}
           env:
-            # Common Micrometer tag app = service account, as the platform alerts expect
+            # Common Micrometer tags app = service account and squad = namespace, as the platform alerts expect
             # (outbox_oldest_pending_age_seconds, outbox_send_failures_total).
             - name: METRICS_APP_TAG
               value: {{ .Values.serviceAccount.name | quote }}
+            - name: METRICS_SQUAD_TAG
+              value: {{ .Release.Namespace | quote }}
           {{- if eq .Values.kafka.profile "strimzi" }}
             - name: KAFKA_TLS_CERT
               valueFrom:

@@ -98,6 +98,8 @@ management:
       service: svc-of-consent-authorization
       # The chart sets METRICS_APP_TAG to the service account name.
       app: ${METRICS_APP_TAG:consent-authorization-service}
+      # The chart sets METRICS_SQUAD_TAG to the namespace (one squad per context).
+      squad: ${METRICS_SQUAD_TAG:open-finance}
     distribution:
       percentiles-histogram:
         http.server.requests: true
