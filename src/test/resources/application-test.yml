@@ -31,6 +31,9 @@ openfinance:
   outbox:
     relay:
       enabled: false
+    # Tests count operator parks themselves; OutboxParkCountConfigurationTest covers the schedule.
+    park-count:
+      enabled: false
   security:
     dpop:
       replay-store: memory

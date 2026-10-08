@@ -13,6 +13,7 @@ import com.enterprise.openfinance.consentauthorization.domain.port.in.ConsentMan
 import com.enterprise.openfinance.consentauthorization.domain.port.in.PkceAuthorizationUseCase;
 import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentEventPort;
 import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentStore;
+import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.OperatorParkCounter;
 import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.OutboxRelay;
 import com.enterprise.openfinance.consentauthorization.infrastructure.outbox.SpringDataOutboxRepository;
 import com.enterprise.openfinance.consentauthorization.domain.exception.OAuthProtocolException;
@@ -76,6 +77,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "openfinance.outbox.relay.enabled=false",
         // The tests drive the expiry sweep themselves (ConsentExpiryUseCase).
         "openfinance.consent.expiry-sweep.enabled=false",
+        // ...and the operator-park count (OperatorParkCounter).
+        "openfinance.outbox.park-count.enabled=false",
         "openfinance.security.dpop.replay-store=database",
         "openfinance.security.dpop.public-base-url=http://localhost",
         "openfinance.internal.security.jwt-hmac-secret=0123456789abcdef0123456789abcdef" // gitleaks:allow (test-only HMAC fixture)
@@ -329,6 +332,40 @@ class ConsentDurabilityPostgresIntegrationTest {
         relay.relayOnce();
         assertThat(meters.get("outbox.parked.events").tag("exception", "OperatorPark").counter().count())
                 .as("a park after a replay is counted again").isEqualTo(2.0);
+    }
+
+    @Test
+    void operatorParksAreCountedWithTheRelayOffOncePerRowAndOnlyUnderTheRelayLock() throws Exception {
+        io.micrometer.core.instrument.simple.SimpleMeterRegistry meters =
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        OperatorParkCounter counter = new OperatorParkCounter(outbox, transactions, meters);
+        insertOutbox("OPERATOR-OFF", "CONSENT-OP-OFF", "PENDING", null);
+        jdbc.update("update " + SCHEMA + "outbox_event set status = 'PARKED', parked_at = now(), park_counted = false, "
+                + "parked_reason = 'park by ops: INC-3' where correlation_id = 'OPERATOR-OFF'");
+
+        java.util.concurrent.CountDownLatch lockHeld = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> relayReplica = executor.submit(() -> transactions.executeWithoutResult(status -> {
+                assertThat(outbox.tryRelayLock(OutboxRelay.RELAY_LOCK_KEY)).isTrue();
+                lockHeld.countDown();
+                try {
+                    release.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            assertThat(lockHeld.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThat(counter.countUnderRelayLock()).as("another replica holds the relay lock").isZero();
+            release.countDown();
+            relayReplica.get(30, java.util.concurrent.TimeUnit.SECONDS);
+        }
+
+        assertThat(counter.countUnderRelayLock()).isOne();
+        assertThat(counter.countUnderRelayLock()).as("counted once").isZero();
+        assertThat(meters.get("outbox.parked.events").tag("exception", "OperatorPark").counter().count()).isOne();
+        assertThat(jdbc.queryForObject("select park_counted from " + SCHEMA + "outbox_event "
+                + "where correlation_id = 'OPERATOR-OFF'", Boolean.class)).isTrue();
     }
 
     @Test
