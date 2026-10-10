@@ -131,18 +131,24 @@ public class ConsentManagementService implements ConsentManagementUseCase {
      * A consent past its expiry becomes EXPIRED when it is read. If the expiry sweep
      * holds or has already changed the row, the write fails on the optimistic lock;
      * the sweep has expired it (and recorded the event), so the committed row is
-     * re-read and returned instead of answering 409.
+     * re-read and returned instead of answering 409. Another writer may have won
+     * instead, leaving the row AUTHORIZED past its expiry: the re-read row gets the
+     * same expiry check in memory, without a write, because the sweep owns the
+     * EXPIRED event.
      */
     private Consent refreshExpiryState(Consent consent) {
+        Instant now = Instant.now(clock);
         ConsentStatus previousStatus = consent.getStatus();
-        consent.isActive(Instant.now(clock));
+        consent.isActive(now);
         if (previousStatus == consent.getStatus()) {
             return consent;
         }
         try {
             return expiry.expire(consent);
         } catch (OptimisticLockingFailureException concurrentUpdate) {
-            return consentStore.findById(consent.getConsentId()).orElseThrow(() -> concurrentUpdate);
+            Consent committed = consentStore.findById(consent.getConsentId()).orElseThrow(() -> concurrentUpdate);
+            committed.isActive(now);
+            return committed;
         }
     }
 
