@@ -253,6 +253,45 @@ class ConsentManagementServiceTest {
         assertThat(events).as("the sweep recorded the EXPIRED fact").isEmpty();
     }
 
+    @Test
+    void aScopeCheckThatLosesTheExpiryRaceStillRefusesAConsentPastItsExpiry() {
+        // Expired at 09:59:00; the check runs at 10:00:00. The first read is stale, the
+        // expiry write loses the optimistic lock, and the re-read finds a row another
+        // writer committed (version 1) that is still AUTHORIZED: the sweep has not
+        // expired it yet, but it is past expiresAt, so it grants nothing.
+        Instant expiresAt = NOW.minusSeconds(60);
+        Consent stale = authorizedConsentAt(expiresAt, 0);
+        Consent reRead = authorizedConsentAt(expiresAt, 1);
+        List<ConsentLifecycleEvent> events = new ArrayList<>();
+        int[] saves = {0};
+        ConsentStore racingStore = new InMemoryStore() {
+            private int reads;
+
+            @Override
+            public Optional<Consent> findById(String consentId) {
+                return Optional.of(reads++ == 0 ? stale : reRead);
+            }
+
+            @Override
+            public Consent save(Consent consent) {
+                saves[0]++;
+                throw new org.springframework.dao.OptimisticLockingFailureException("consent was changed concurrently");
+            }
+        };
+        ConsentManagementService service = new ConsentManagementService(racingStore, events::add, OWNED, FIXED_CLOCK);
+        assertThat(reRead.coversScopes(Set.of("ReadAccounts"))).as("only the expiry can refuse it").isTrue();
+
+        assertThat(service.hasActiveConsentForScopes("CONSENT-RACE", Set.of("ReadAccounts"))).isFalse();
+        assertThat(saves[0]).as("the re-read row is not written again: the sweep owns its EXPIRED fact").isEqualTo(1);
+        assertThat(events).as("no EXPIRED fact from the losing read").isEmpty();
+    }
+
+    private static Consent authorizedConsentAt(Instant expiresAt, long version) {
+        return Consent.restore("CONSENT-RACE", "CUST-RACE", "TPP-RACE", Set.of("READACCOUNTS"), Set.of("ACC-1"),
+                Set.of("ACC-1"), "PFM", expiresAt.minusSeconds(3600), expiresAt, ConsentStatus.AUTHORIZED,
+                expiresAt.minusSeconds(3000), null, null, version);
+    }
+
     private static Consent consentAt(ConsentStatus status, Instant expiresAt, long version) {
         return Consent.restore("CONSENT-RACE", "CUST-RACE", "TPP-RACE", Set.of("ReadAccounts"), Set.of(), Set.of(),
                 "PFM", expiresAt.minusSeconds(3600), expiresAt, status, null, null, null, version);
