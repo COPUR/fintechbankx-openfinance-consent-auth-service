@@ -79,13 +79,10 @@ spec:
               value: {{ .Values.migration.ownerRole | quote }}
             - name: DB_RUNTIME_ROLE
               value: {{ .Values.config.DB_USERNAME | quote }}
-            # DatabaseMigrationCommand refuses a DB_URL that does not verify TLS against it.
+            # DatabaseMigrationCommand refuses a DB_URL that does not verify TLS against it (on by
+            # default; only FINTECHBANKX_TLS_ENFORCE=false, which the guard refuses, skips the check).
             - name: DATABASE_CA_BUNDLE
               value: {{ printf "%s/%s" .Values.databaseCaBundle.mountPath .Values.databaseCaBundle.key | quote }}
-            # Chart-owned deployment marker (never from values): with it DatabaseMigrationCommand
-            # requires DATABASE_CA_BUNDLE, so DB_URL is always checked against the mounted bundle.
-            - name: FBX_DEPLOYED
-              value: "true"
             {{- if .Values.externalSecret.enabled }}
             - name: FLYWAY_PASSWORD
               valueFrom:

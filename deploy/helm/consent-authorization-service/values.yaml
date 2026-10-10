@@ -43,8 +43,9 @@ topologySpread:
 
 kafka:
   # msk (AWS, IAM auth via IRSA) or strimzi (in-cluster, TLS client certificate).
-  # Selects SPRING_PROFILES_ACTIVE=aws,kafka-<profile>; under aws the service refuses to
-  # start unless Kafka is SASL_SSL (msk) or SSL (strimzi) and DB_URL verifies TLS.
+  # Selects SPRING_PROFILES_ACTIVE=aws,kafka-<profile>. Whatever the profiles, the service
+  # refuses to start unless Kafka is SASL_SSL (msk) or SSL (strimzi) and DB_URL verifies TLS
+  # (fintechbankx.tls.enforce, on by default; the chart refuses the key).
   profile: msk
   strimzi:
     # Secret with the KafkaUser certificate (user.crt, user.key, ca.crt).

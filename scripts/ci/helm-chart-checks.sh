@@ -317,18 +317,20 @@ for key in SPRING_CONFIG_IMPORT SPRING_CONFIG_LOCATION SPRING_CONFIG_ADDITIONAL_
   must_fail "extraEnv" --set "extraEnv[0].name=$key" --set "extraEnv[0].value=optional:configtree:/etc/fintechbankx/config/"
 done
 # Any suffix and spring.config.name (cicd-templates 2caa48f fbx.datasourceOverrideName),
-# spring.kafka.* and spring.ssl.* (protocol, trust store, SSL bundles), and the chart-owned
-# deployment marker FBX_DEPLOYED in any spelling. Keys go through a values file, so
-# spring.config.import[0] stays one key.
+# spring.kafka.* and spring.ssl.* (protocol, trust store, SSL bundles), and the startup TLS
+# switch fintechbankx.tls.enforce in any spelling (only the local profile and tests set it).
+# Keys go through a values file, so spring.config.import[0] stays one key.
 keys="$(mktemp -d)"
 # spring.ssl.* is refused by the vendored platform guard (fbx.guard, "is not allowed").
 for key in SPRING_CONFIG_IMPORT_0 "'spring.config.import[0]'" SPRING_CONFIG_LOCATION_0 SPRING_CONFIG_ADDITIONAL_LOCATION_0 \
            SPRING_CONFIG_NAME spring.config.name SPRING_KAFKA_SECURITY_PROTOCOL spring.kafka.bootstrap-servers \
            SPRING_KAFKA_PROPERTIES_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM SPRING_SSL_BUNDLE_PEM_RDS_TRUSTSTORE_CERTIFICATE \
-           spring.ssl.bundle.jks.x.truststore.location FBX_DEPLOYED fbx.deployed Fbx-Deployed; do
+           spring.ssl.bundle.jks.x.truststore.location FINTECHBANKX_TLS_ENFORCE fintechbankx.tls.enforce \
+           Fintechbankx-Tls-Enforce FINTECHBANKX_TLS_ENFORCE_0; do
   # The vendored guard renders first and refuses most of these with its own text;
-  # spring.kafka.bootstrap-servers and FBX_DEPLOYED are this chart's own rules.
+  # spring.kafka.bootstrap-servers is this chart's own rule.
   case "$key" in
+    *TLS*|*tls*|*Tls*) expect="switch off the service's startup TLS assertion" ;;
     SPRING_SSL_*|spring.ssl.*) expect="is not allowed: an SSL bundle property" ;;
     SPRING_KAFKA_SECURITY_PROTOCOL) expect="must be SASL_SSL or SSL" ;;
     *ENDPOINT_IDENTIFICATION_ALGORITHM) expect="must be https" ;;
@@ -341,6 +343,10 @@ for key in SPRING_CONFIG_IMPORT_0 "'spring.config.import[0]'" SPRING_CONFIG_LOCA
   v="$keys/$(printf 'extraEnv %s' "$key" | tr -c 'A-Za-z0-9._-' '_').yaml"
   printf 'extraEnv:\n  - name: %s\n    value: x\n' "$key" > "$v"
   must_fail "extraEnv" -f "$v"
+done
+# The switch as a JVM system property (the JVM reads these three; JAVA_OPTS is inert here).
+for name in JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS; do
+  must_fail "config.$name must not mention" --set-string "config.$name=-Dfintechbankx.tls.enforce=false"
 done
 for name in JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS JAVA_OPTS; do
   v="$keys/extraEnv_${name}_valueFrom.yaml"
@@ -437,10 +443,10 @@ rm -rf "$work" guard.err
 exit $failed
 )
 
-echo "--- Pods run the aws profile with the mounted RDS CA bundle path (startup TLS assertion)"
+echo "--- Pods run the chart's profiles with the mounted RDS CA bundle path (startup TLS assertion)"
 (
-# AwsTransportSecurityConfiguration fails startup under the aws profile unless DB_URL
-# verifies against DATABASE_CA_BUNDLE and Kafka is SASL_SSL (SSL with kafka-strimzi).
+# AwsTransportSecurityConfiguration (on by default, fintechbankx.tls.enforce) fails startup
+# unless DB_URL verifies against DATABASE_CA_BUNDLE and Kafka is SASL_SSL (SSL with kafka-strimzi).
 chart=deploy/helm/consent-authorization-service
 base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
 base="$base --set config.DB_URL=jdbc:postgresql://ci:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
@@ -464,7 +470,7 @@ rm -f profile.yaml
 
 echo "--- Migration Job passes the RDS CA bundle path to DatabaseMigrationCommand"
 (
-# DatabaseMigrationCommand applies JdbcTlsUrlPolicy to DB_URL when DATABASE_CA_BUNDLE is set.
+# DatabaseMigrationCommand applies JdbcTlsUrlPolicy to DB_URL against DATABASE_CA_BUNDLE (on by default).
 chart=deploy/helm/consent-authorization-service
 helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.tag=t \
   --set "networkPolicy.dataSubnetCidrs={10.20.0.0/24}" \
@@ -481,20 +487,20 @@ PY
 rm -f job.yaml
 )
 
-echo "--- The chart renders the deployment marker FBX_DEPLOYED=true on every container that runs the TLS assertion"
+echo "--- No rendered container or ConfigMap carries the startup TLS switch (on by default)"
 (
-# AwsTransportSecurityConfiguration is registered whatever the profiles; FBX_DEPLOYED makes it
-# enforce (aws plus kafka-msk or kafka-strimzi, no local or test profile) and makes
-# DatabaseMigrationCommand require DATABASE_CA_BUNDLE. Rendered directly, never from values.
+# The startup TLS assertion checks every context unless fintechbankx.tls.enforce is false,
+# which only application-local.yml and the test resources set. The chart renders no switch
+# and no marker in any spelling; the guard refuses the key in config, extraEnv and JVM options.
 chart=deploy/helm/consent-authorization-service
-base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
-base="$base --set config.DB_URL=jdbc:postgresql://ci:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
-for profile in msk strimzi; do
-  helm template ci "$chart" $base --set kafka.profile=$profile > marker.yaml
-  python3 - marker.yaml "Deployment/consent-authorization-service,Job/migrate" <<'PY'
-import sys, yaml
+base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24} --set config.DB_URL=jdbc:postgresql://ci:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
+for render in --set,kafka.profile=msk --set,kafka.profile=strimzi; do
+  helm template ci "$chart" $base ${render//,/ } > switch.yaml
+  python3 - switch.yaml "Deployment/consent-authorization-service,Job/migrate" <<'PY'
+import re, sys, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
 want = set(sys.argv[2].split(","))
+switch = re.compile(r"fintechbankx[^a-z0-9]*tls", re.I)
 containers = []
 for d in docs:
     spec = None
@@ -506,13 +512,14 @@ for d in docs:
         containers += [(f"{d['kind']}/{c['name']}", c) for c in spec.get("initContainers", []) + spec["containers"]]
 assert {w for w, _ in containers} == want, f"expected containers {sorted(want)}, got {sorted(w for w, _ in containers)}"
 for where, c in containers:
-    env = [e for e in c.get("env", []) if e["name"] == "FBX_DEPLOYED"]
-    assert env == [{"name": "FBX_DEPLOYED", "value": "true"}], f"{where} must set FBX_DEPLOYED=true once, as a literal, got {env}"
+    bad = [e for e in c.get("env", []) if switch.search(e["name"]) or switch.search(str(e.get("value", "")))]
+    assert not bad, f"{where} must not carry the TLS switch, got {bad}"
+    assert not switch.search(" ".join(map(str, c.get("args", []) + c.get("command", [])))), f"{where} args carry the TLS switch"
 for cm in (d for d in docs if d["kind"] == "ConfigMap"):
-    assert not [k for k in (cm.get("data") or {}) if "".join(ch for ch in k.upper() if ch.isalnum()) == "FBXDEPLOYED"], \
-        f"ConfigMap {cm['metadata']['name']} must not carry FBX_DEPLOYED"
-print("FBX_DEPLOYED=true on " + ", ".join(sorted(w for w, _ in containers)))
+    bad = [k for k, v in (cm.get("data") or {}).items() if switch.search(k) or switch.search(str(v))]
+    assert not bad, f"ConfigMap {cm['metadata']['name']} must not carry the TLS switch: {bad}"
+print("no TLS switch on " + ", ".join(sorted(w for w, _ in containers)))
 PY
 done
-rm -f marker.yaml
+rm -f switch.yaml
 )

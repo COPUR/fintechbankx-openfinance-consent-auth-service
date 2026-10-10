@@ -35,6 +35,8 @@ class RuntimeRolePostgresIntegrationTest {
     private static final String OWNER_SECRET = "owner-" + SUFFIX;
     private static final String RUNTIME_SECRET = "app-" + SUFFIX;
     private static final String SCHEMA = DatabaseMigrationCommand.SCHEMA;
+    /** The test database is a plain local PostgreSQL: the migration's TLS check is switched off (tests only). */
+    private static final String NO_TLS = "false";
 
     private static String adminUrl;
     private static String databaseUrl;
@@ -85,7 +87,7 @@ class RuntimeRolePostgresIntegrationTest {
     @Test
     void ownerMigratesRuntimeRoleGetsDmlOnlyAndReRunsChangeNothing() throws SQLException {
         Map<String, String> env = Map.of("DB_URL", databaseUrl, "FLYWAY_USER", OWNER, "FLYWAY_PASSWORD", OWNER_SECRET,
-                "DB_RUNTIME_ROLE", RUNTIME);
+                "DB_RUNTIME_ROLE", RUNTIME, "FINTECHBANKX_TLS_ENFORCE", NO_TLS);
 
         MigrateResult first = DatabaseMigrationCommand.migrate(env::get);
         MigrateResult second = DatabaseMigrationCommand.migrate(env::get);
@@ -128,7 +130,7 @@ class RuntimeRolePostgresIntegrationTest {
                 sql.execute("CREATE SCHEMA " + SCHEMA + " AUTHORIZATION " + OWNER);
             }
             Map<String, String> env = Map.of("DB_URL", url, "FLYWAY_USER", OWNER, "FLYWAY_PASSWORD", OWNER_SECRET,
-                    "DB_RUNTIME_ROLE", "no_such_role_" + SUFFIX);
+                    "DB_RUNTIME_ROLE", "no_such_role_" + SUFFIX, "FINTECHBANKX_TLS_ENFORCE", NO_TLS);
 
             assertThatThrownBy(() -> DatabaseMigrationCommand.migrate(env::get))
                     .hasStackTraceContaining("run db/bootstrap/01_roles_and_schema.sql first");

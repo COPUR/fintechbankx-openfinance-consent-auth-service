@@ -13,10 +13,11 @@ import java.util.function.Function;
  * <pre>java -cp "BOOT-INF/classes:BOOT-INF/lib/*" ...DatabaseMigrationCommand</pre>
  * Environment: DB_URL, FLYWAY_USER, FLYWAY_PASSWORD (secret &lt;env&gt;/&lt;slug&gt;/db-migration)
  * and DB_RUNTIME_ROLE (the DML-only role the repeatable grant migration targets).
- * When DATABASE_CA_BUNDLE is set (the chart sets it to the mounted RDS CA bundle),
- * DB_URL must pass {@link JdbcTlsUrlPolicy}: exactly one sslmode=verify-full and
- * exactly one sslrootcert equal to that path. With the chart-owned marker FBX_DEPLOYED,
- * DATABASE_CA_BUNDLE is required.
+ * DB_URL must pass {@link JdbcTlsUrlPolicy}: exactly one sslmode=verify-full and exactly
+ * one sslrootcert equal to DATABASE_CA_BUNDLE (the chart sets it to the mounted RDS CA
+ * bundle; default /etc/fintechbankx/rds-ca/global-bundle.pem). The check is on by default
+ * (guardrail 4a); only FINTECHBANKX_TLS_ENFORCE=false, the environment form of
+ * fintechbankx.tls.enforce, which tests and local runs set and the chart refuses, skips it.
  * The runtime container never receives the owner credential and runs with
  * spring.flyway.enabled=false.
  */
@@ -24,8 +25,9 @@ public final class DatabaseMigrationCommand {
 
     public static final String SCHEMA = "sc_of_consent_authorization";
     static final String DEFAULT_RUNTIME_ROLE = "consent_authorization_app";
-    /** Chart-owned deployment marker; with it the TLS check of DB_URL cannot be skipped. */
-    static final String DEPLOYED_MARKER = "FBX_DEPLOYED";
+    /** fintechbankx.tls.enforce as an environment variable; only "false" switches the check off. */
+    static final String ENFORCE_VARIABLE = "FINTECHBANKX_TLS_ENFORCE";
+    static final String DEFAULT_CA_BUNDLE = "/etc/fintechbankx/rds-ca/global-bundle.pem";
 
     private DatabaseMigrationCommand() {
     }
@@ -47,12 +49,10 @@ public final class DatabaseMigrationCommand {
         String url = required(env, "DB_URL");
         String user = required(env, "FLYWAY_USER");
         String password = required(env, "FLYWAY_PASSWORD");
-        String caBundle = env.apply("DATABASE_CA_BUNDLE");
-        if (caBundle != null && !caBundle.isBlank()) {
-            JdbcTlsUrlPolicy.requireVerifiedTls("DB_URL", url, caBundle);
-        } else if (env.apply(DEPLOYED_MARKER) != null) {
-            throw new IllegalStateException("DATABASE_CA_BUNDLE is required when " + DEPLOYED_MARKER
-                    + " is set (chart-rendered migration Job): DB_URL must verify TLS against the mounted RDS CA bundle");
+        if (enforced(env)) {
+            String caBundle = env.apply("DATABASE_CA_BUNDLE");
+            JdbcTlsUrlPolicy.requireVerifiedTls("DB_URL", url,
+                    caBundle == null || caBundle.isBlank() ? DEFAULT_CA_BUNDLE : caBundle);
         }
         String runtimeRole = env.apply("DB_RUNTIME_ROLE");
         if (runtimeRole == null || runtimeRole.isBlank()) {
@@ -66,6 +66,12 @@ public final class DatabaseMigrationCommand {
                 .locations("classpath:db/migration")
                 .placeholders(Map.of("runtime_role", runtimeRole))
                 .load();
+    }
+
+    /** On unless FINTECHBANKX_TLS_ENFORCE is "false"; any other value, or none, keeps it on. */
+    static boolean enforced(Function<String, String> env) {
+        String value = env.apply(ENFORCE_VARIABLE);
+        return value == null || !value.trim().equalsIgnoreCase("false");
     }
 
     private static String required(Function<String, String> env, String name) {

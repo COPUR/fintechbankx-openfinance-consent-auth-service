@@ -10,9 +10,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DatabaseMigrationCommandTest {
 
+    private static final String VERIFIED =
+            "jdbc:postgresql://db.invalid:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem";
+
     @Test
     void configuresTheOwnedSchemaAndTheRuntimeRolePlaceholder() {
-        Flyway flyway = DatabaseMigrationCommand.configure(Map.of("DB_URL", "jdbc:postgresql://db.invalid:5432/x",
+        Flyway flyway = DatabaseMigrationCommand.configure(Map.of("DB_URL", VERIFIED,
                 "FLYWAY_USER", "consent_authorization_owner", "FLYWAY_PASSWORD", "from-secret",
                 "DB_RUNTIME_ROLE", "consent_authorization_app")::get);
 
@@ -23,7 +26,7 @@ class DatabaseMigrationCommandTest {
 
     @Test
     void defaultsTheRuntimeRoleAndRequiresUrlUserAndPassword() {
-        Flyway flyway = DatabaseMigrationCommand.configure(Map.of("DB_URL", "jdbc:postgresql://db.invalid:5432/x",
+        Flyway flyway = DatabaseMigrationCommand.configure(Map.of("DB_URL", VERIFIED,
                 "FLYWAY_USER", "owner", "FLYWAY_PASSWORD", "p")::get);
         assertThat(flyway.getConfiguration().getPlaceholders()).containsEntry("runtime_role", "consent_authorization_app");
 
@@ -85,14 +88,4 @@ class DatabaseMigrationCommandTest {
         }
     }
 
-    @Test
-    void withTheDeploymentMarkerTheCaBundleIsRequired() {
-        // Round 8: the chart renders FBX_DEPLOYED=true on the migration Job; without
-        // DATABASE_CA_BUNDLE the TLS check of DB_URL would be skipped.
-        assertThatThrownBy(() -> DatabaseMigrationCommand.configure(Map.of(
-                "DB_URL", "jdbc:postgresql://aurora:5432/x?sslmode=require",
-                "FLYWAY_USER", "owner", "FLYWAY_PASSWORD", "p", "FBX_DEPLOYED", "true")::get))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageStartingWith("DATABASE_CA_BUNDLE is required when FBX_DEPLOYED is set");
-    }
 }
