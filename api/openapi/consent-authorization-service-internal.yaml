@@ -138,7 +138,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Consent not found or not the customer's
+          description: >-
+            Consent not found or not the customer's; both answer the same body
+            (code NOT_FOUND, message "consent not found").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: >-
             Consent cannot be authorized in its current state (revoked, expired, or
@@ -193,7 +199,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Consent not found or not the customer's
+          description: >-
+            Consent not found or not the customer's; both answer the same body
+            (code NOT_FOUND, message "consent not found").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 components:
   responses:
     BadRequest:

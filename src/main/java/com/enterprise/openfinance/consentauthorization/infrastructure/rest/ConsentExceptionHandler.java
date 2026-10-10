@@ -101,6 +101,14 @@ public class ConsentExceptionHandler {
                 .body(ErrorResponse.of("FORBIDDEN", exception.getMessage(), interactionId(request)));
     }
 
+    /** One constant body for an unknown id and for a consent the caller may not see. */
+    @ExceptionHandler(ConsentNotFoundException.class)
+    public ResponseEntity<ErrorResponse> handleNotFound(ConsentNotFoundException exception,
+                                                        HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(ErrorResponse.of("NOT_FOUND", "consent not found", interactionId(request)));
+    }
+
     @ExceptionHandler(AccountSelectionNotPermittedException.class)
     public ResponseEntity<ErrorResponse> handleAccountNotPermitted(AccountSelectionNotPermittedException exception,
                                                                    HttpServletRequest request) {

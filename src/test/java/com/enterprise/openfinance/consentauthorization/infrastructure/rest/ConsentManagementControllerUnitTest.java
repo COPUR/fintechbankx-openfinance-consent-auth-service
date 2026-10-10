@@ -73,8 +73,8 @@ class ConsentManagementControllerUnitTest {
         callAs(ConsentParty.thirdParty("TPP-1"));
         Mockito.when(useCase.getConsent("CONSENT-MISSING")).thenReturn(Optional.empty());
 
-        assertThat(controller.getConsent(AUTHORIZATION, DPOP, INTERACTION_ID, "CONSENT-MISSING").getStatusCode())
-                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> controller.getConsent(AUTHORIZATION, DPOP, INTERACTION_ID, "CONSENT-MISSING"))
+                .isInstanceOf(ConsentNotFoundException.class);
     }
 
     @Test
@@ -83,8 +83,8 @@ class ConsentManagementControllerUnitTest {
         Mockito.when(useCase.getConsent(consent.getConsentId())).thenReturn(Optional.of(consent));
         callAs(ConsentParty.thirdParty("TPP-FOREIGN"));
 
-        assertThat(controller.getConsent(AUTHORIZATION, DPOP, INTERACTION_ID, consent.getConsentId()).getStatusCode())
-                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> controller.getConsent(AUTHORIZATION, DPOP, INTERACTION_ID, consent.getConsentId()))
+                .isInstanceOf(ConsentNotFoundException.class);
     }
 
     @Test
@@ -118,8 +118,8 @@ class ConsentManagementControllerUnitTest {
                 .isInstanceOf(ConsentAccessDeniedException.class);
 
         callAs(ConsentParty.customer("CUST-OTHER"));
-        assertThat(controller.authorizeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, consent.getConsentId()).getStatusCode())
-                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> controller.authorizeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, consent.getConsentId()))
+                .isInstanceOf(ConsentNotFoundException.class);
 
         callAs(ConsentParty.customer("CUST-3"));
         ResponseEntity<ConsentResponse> response = controller.authorizeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, consent.getConsentId());
@@ -132,8 +132,8 @@ class ConsentManagementControllerUnitTest {
         callAs(ConsentParty.customer("CUST-1"));
         Mockito.when(useCase.getConsent("CONSENT-MISSING")).thenReturn(Optional.empty());
 
-        assertThat(controller.authorizeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, "CONSENT-MISSING").getStatusCode())
-                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> controller.authorizeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, "CONSENT-MISSING"))
+                .isInstanceOf(ConsentNotFoundException.class);
     }
 
     @Test
@@ -161,8 +161,8 @@ class ConsentManagementControllerUnitTest {
         callAs(ConsentParty.thirdParty("TPP-1"));
         Mockito.when(useCase.getConsent("CONSENT-MISSING")).thenReturn(Optional.empty());
 
-        assertThat(controller.revokeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, "CONSENT-MISSING",
-                new RevokeConsentRequest("reason")).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> controller.revokeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, "CONSENT-MISSING",
+                new RevokeConsentRequest("reason"))).isInstanceOf(ConsentNotFoundException.class);
     }
 
     @Test

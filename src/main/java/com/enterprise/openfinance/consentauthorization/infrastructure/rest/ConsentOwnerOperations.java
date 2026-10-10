@@ -16,7 +16,8 @@ import java.util.Set;
 /**
  * Ownership-checked consent reads and transitions shared by the TPP API
  * (/open-finance/v1, DPoP) and the first-party API (/api/v1, Bearer). A consent
- * the caller may not see is 404, so ids cannot be probed; a visible consent the
+ * the caller may not see is 404 with the same constant body as an unknown id
+ * (ConsentNotFoundException), so ids cannot be probed; a visible consent the
  * caller may not change is 403.
  */
 @Component
@@ -34,7 +35,7 @@ class ConsentOwnerOperations {
         return consents.getConsent(consentId)
                 .filter(consent -> consent.isVisibleTo(caller))
                 .map(consent -> ResponseEntity.ok(ConsentResponse.from(consent, now())))
-                .orElseGet(() -> ResponseEntity.notFound().build());
+                .orElseThrow(ConsentNotFoundException::new);
     }
 
     List<ConsentResponse> listByCustomer(ConsentParty caller, String customerId) {
@@ -47,33 +48,28 @@ class ConsentOwnerOperations {
 
     ResponseEntity<ConsentResponse> authorize(ConsentParty caller, String consentId, Set<String> selectedAccountIds) {
         Consent current = visible(consentId, caller);
-        if (current == null) {
-            return ResponseEntity.notFound().build();
-        }
         if (!current.isAuthorizableBy(caller)) {
             throw new ConsentAccessDeniedException(
                     "only the customer who owns the consent can authorize it, in the bank's own channel");
         }
         return consents.authorizeConsent(new AuthorizeConsentCommand(consentId, selectedAccountIds))
                 .map(consent -> ResponseEntity.ok(ConsentResponse.from(consent, now())))
-                .orElseGet(() -> ResponseEntity.notFound().build());
+                .orElseThrow(ConsentNotFoundException::new);
     }
 
     ResponseEntity<ConsentResponse> revoke(ConsentParty caller, String consentId, String reason) {
         Consent current = visible(consentId, caller);
-        if (current == null) {
-            return ResponseEntity.notFound().build();
-        }
         if (!current.isRevocableBy(caller)) {
             throw new ConsentAccessDeniedException("only the owning participant or customer can revoke the consent");
         }
         return consents.revokeConsent(consentId, reason)
                 .map(consent -> ResponseEntity.ok(ConsentResponse.from(consent, now())))
-                .orElseGet(() -> ResponseEntity.notFound().build());
+                .orElseThrow(ConsentNotFoundException::new);
     }
 
     private Consent visible(String consentId, ConsentParty caller) {
-        return consents.getConsent(consentId).filter(consent -> consent.isVisibleTo(caller)).orElse(null);
+        return consents.getConsent(consentId).filter(consent -> consent.isVisibleTo(caller))
+                .orElseThrow(ConsentNotFoundException::new);
     }
 
     private Instant now() {
