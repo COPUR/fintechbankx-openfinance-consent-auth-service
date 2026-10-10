@@ -79,6 +79,9 @@ spec:
               value: {{ .Values.migration.ownerRole | quote }}
             - name: DB_RUNTIME_ROLE
               value: {{ .Values.config.DB_USERNAME | quote }}
+            # DatabaseMigrationCommand refuses a DB_URL that does not verify TLS against it.
+            - name: DATABASE_CA_BUNDLE
+              value: {{ printf "%s/%s" .Values.databaseCaBundle.mountPath .Values.databaseCaBundle.key | quote }}
             {{- if .Values.externalSecret.enabled }}
             - name: FLYWAY_PASSWORD
               valueFrom:
