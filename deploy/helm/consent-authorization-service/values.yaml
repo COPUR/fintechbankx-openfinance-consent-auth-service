@@ -65,9 +65,11 @@ config:
   # databaseCaBundle; rendering fails otherwise:
   # jdbc:postgresql://<aurora-writer-endpoint>:5432/db_of_consent_authorization_<env>?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem
   DB_URL: ""
-  # Runtime role: DML only. The schema owner runs Flyway in the migration Job.
+  # Runtime role: DML only. The schema owner runs Flyway in the migration Job; the chart
+  # renders SPRING_FLYWAY_ENABLED=false itself. No spring.datasource.* or spring.flyway.*
+  # key, no other jdbc: value and no JVM options with JDBC, TLS or Spring properties may be
+  # set here (the render fails), except SPRING_DATASOURCE_USERNAME.
   DB_USERNAME: consent_authorization_app
-  SPRING_FLYWAY_ENABLED: "false"
   DB_POOL_MAX: "10"
   KAFKA_BOOTSTRAP_SERVERS: ""     # MSK IAM bootstrap brokers (port 9098)
   OIDC_ISSUER_URI: ""             # https://<keycloak-host>/realms/fintechbankx
