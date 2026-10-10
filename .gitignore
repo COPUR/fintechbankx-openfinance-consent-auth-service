@@ -15,4 +15,5 @@ build/
 # yaml for scripts/ci/asyncapi-breaking.mjs (installed by scripts/ci/asyncapi-gate.sh)
 /node_modules/
 /rendered.yaml
+/rendered-migration.yaml
 /tls.err

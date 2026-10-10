@@ -74,6 +74,74 @@ if ! echo "$out" | grep -A1 'name: METRICS_APP_TAG' | grep -q "value: \"$sa\""; 
 fi
 )
 
+echo "--- No serving selector matches the migration Job pod; its own NetworkPolicy allows DNS and 5432 only"
+(
+# Evaluates the rendered selectors against the Job pod's labels (matchLabels and
+# matchExpressions), instead of only looking for component=service in them.
+chart=deploy/helm/consent-authorization-service
+cidrs="10.20.0.0/24,10.20.1.0/24"
+helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.tag=t \
+  --set "networkPolicy.dataSubnetCidrs={$cidrs}" \
+  --set "config.DB_URL=jdbc:postgresql://ci:5432/db_of_consent_authorization_ci?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem" \
+  > rendered-migration.yaml
+python3 - rendered-migration.yaml "$cidrs" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+cidrs = sys.argv[2].split(",")
+jobs = [d for d in docs if d["kind"] == "Job"]
+assert len(jobs) == 1, "expected one migration Job"
+pod = jobs[0]["spec"]["template"]["metadata"]["labels"]
+assert pod.get("app.kubernetes.io/component") == "db-migration", "Job pod must be component=db-migration"
+
+def matches(selector, labels):
+    if selector is None:
+        return False
+    if "matchLabels" not in selector and "matchExpressions" not in selector:
+        selector = {"matchLabels": selector}  # Service: a plain map
+    for key, value in (selector.get("matchLabels") or {}).items():
+        if labels.get(key) != value:
+            return False
+    for expr in selector.get("matchExpressions") or []:
+        key, op, values = expr["key"], expr["operator"], expr.get("values") or []
+        if op == "In" and labels.get(key) not in values: return False
+        if op == "NotIn" and labels.get(key) in values: return False
+        if op == "Exists" and key not in labels: return False
+        if op == "DoesNotExist" and key in labels: return False
+    return True  # an empty selector selects every pod
+
+selected_by = []
+for d in docs:
+    kind, name, spec = d["kind"], d["metadata"]["name"], d.get("spec") or {}
+    selectors = {
+        "Service": [spec.get("selector")],
+        "PodDisruptionBudget": [spec.get("selector")],
+        "Deployment": [spec.get("selector")] + [c.get("labelSelector") for c in
+                       spec.get("template", {}).get("spec", {}).get("topologySpreadConstraints") or []],
+        "NetworkPolicy": [spec.get("podSelector")],
+    }.get(kind, [])
+    for sel in selectors:
+        if sel is not None and matches(sel, pod):
+            selected_by.append(f"{kind}/{name}")
+expected = [f"NetworkPolicy/{n}" for n in (d["metadata"]["name"] for d in docs if d["kind"] == "NetworkPolicy")
+            if n.endswith("-db-migration")]
+assert len(expected) == 1, "the migration Job needs a NetworkPolicy of its own (*-db-migration)"
+assert selected_by == expected, f"the migration Job pod is selected by {selected_by}; only {expected} may select it"
+
+np = next(d for d in docs if f"NetworkPolicy/{d['metadata']['name']}" == expected[0])["spec"]
+assert sorted(np["policyTypes"]) == ["Egress", "Ingress"], "migration NetworkPolicy must isolate ingress and egress"
+assert not np.get("ingress"), "migration NetworkPolicy must allow no ingress"
+egress = np["egress"]
+assert len(egress) == 2, f"migration egress must be DNS plus 5432, got {len(egress)} rules"
+dns, db = egress
+assert dns["to"] == [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}}}], "DNS goes to kube-system only"
+assert sorted((p["port"], p["protocol"]) for p in dns["ports"]) == [(53, "TCP"), (53, "UDP")], "DNS rule is port 53 only"
+assert db["ports"] == [{"port": 5432, "protocol": "TCP"}], "the database rule is TCP 5432 only"
+assert [t.get("ipBlock", {}).get("cidr") for t in db["to"]] == cidrs and all(set(t) == {"ipBlock"} for t in db["to"]), \
+    "5432 goes to networkPolicy.dataSubnetCidrs only"
+print("migration Job pod selected only by its own NetworkPolicy (DNS, 5432 to the data subnets)")
+PY
+)
+
 echo "--- Chart refuses JDBC URLs that do not verify the server certificate"
 (
 # deploy/terraform output jdbc_url: TLS verified against the platform RDS CA bundle.
