@@ -102,6 +102,29 @@ class TppPsuIsolationApiIntegrationTest {
     }
 
     @Test
+    void anUnknownConsentAndAnotherTppsConsentAnswerTheSame404Body() throws Exception {
+        String consentOfB = createConsent(TPP_B, "TPP-B");
+
+        for (String consentId : new String[] {"CONSENT-DOES-NOT-EXIST", consentOfB}) {
+            expectNotFoundBody(mockMvc.perform(get("/open-finance/v1/consents/{consentId}", consentId)
+                    .with(dpop(TPP_A)).header("X-FAPI-Interaction-ID", "IA-GET")), "IA-GET");
+            expectNotFoundBody(mockMvc.perform(post("/open-finance/v1/consents/{consentId}/authorize", consentId)
+                    .with(dpop(TPP_A)).header("X-FAPI-Interaction-ID", "IA-AUTH")), "IA-AUTH");
+            expectNotFoundBody(mockMvc.perform(patch("/open-finance/v1/consents/{consentId}/revoke", consentId)
+                    .with(dpop(TPP_A)).header("X-FAPI-Interaction-ID", "IA-REVOKE")
+                    .contentType("application/json").content("{\"reason\":\"probe\"}")), "IA-REVOKE");
+        }
+    }
+
+    private static void expectNotFoundBody(org.springframework.test.web.servlet.ResultActions response,
+                                           String interactionId) throws Exception {
+        response.andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"))
+                .andExpect(jsonPath("$.message").value("consent not found"))
+                .andExpect(jsonPath("$.interactionId").value(interactionId));
+    }
+
+    @Test
     void serviceRoleTokensAreRejectedOnTheTppApi() throws Exception {
         String consentOfB = createConsent(TPP_B, "TPP-B");
 
