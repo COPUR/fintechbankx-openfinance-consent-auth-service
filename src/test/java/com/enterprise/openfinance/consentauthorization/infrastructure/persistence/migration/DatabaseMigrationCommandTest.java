@@ -53,4 +53,15 @@ class DatabaseMigrationCommandTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("sslfactory is refused");
     }
+
+    @Test
+    void withTheDeploymentMarkerTheCaBundleIsRequired() {
+        // Round 8: the chart renders FBX_DEPLOYED=true on the migration Job; without
+        // DATABASE_CA_BUNDLE the TLS check of DB_URL would be skipped.
+        assertThatThrownBy(() -> DatabaseMigrationCommand.configure(Map.of(
+                "DB_URL", "jdbc:postgresql://aurora:5432/x?sslmode=require",
+                "FLYWAY_USER", "owner", "FLYWAY_PASSWORD", "p", "FBX_DEPLOYED", "true")::get))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageStartingWith("DATABASE_CA_BUNDLE is required when FBX_DEPLOYED is set");
+    }
 }

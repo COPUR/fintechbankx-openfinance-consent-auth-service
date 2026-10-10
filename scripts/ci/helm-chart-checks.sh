@@ -241,6 +241,24 @@ for opt in '_JAVA_OPTIONS=-Dspring.datasource.hikari.data-source-properties.sslm
            'JAVA_TOOL_OPTIONS=-Dliquibase.x=1' 'JAVA_OPTS=-Dr2dbc.x=1'; do
   must_fail "config.${opt%%=*}" --set "config.DB_URL=$good" --set "config.$opt"
 done
+# (h) JVM options that set spring.config.* / spring.profiles.* / Kafka properties or read
+# options from a file ('@' argument file, -XX:VMOptionsFile, -XX:Flags), in every JVM
+# option variable (cicd-templates 2caa48f fbx.validateJvmOptions); values go through a file
+# so spaces and '@' reach the chart unchanged.
+jvm="$(mktemp -d)"
+for name in JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS JAVA_OPTS; do
+  for value in '-Dspring.config.import=optional:file:/tmp/x.yml' '-Dspring.profiles.active=local' \
+               '-Dkafka.security.protocol=PLAINTEXT' '@/tmp/opts' '-Xmx1g @/tmp/opts' \
+               '-XX:VMOptionsFile=/tmp/opts' '-XX:Flags=/tmp/flags'; do
+    v="$jvm/$(printf 'config %s=%s' "$name" "$value" | tr -c 'A-Za-z0-9._=-' '_').yaml"
+    printf 'config:\n  DB_URL: "%s"\n  %s: "%s"\n' "$good" "$name" "$value" > "$v"
+    must_fail "config.$name" -f "$v"
+  done
+done
+# JVM options that only size the heap still render.
+printf 'config:\n  DB_URL: "%s"\n  JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=70 -Xss1m"\n' "$good" > "$jvm/v.yaml"
+helm template ci "$chart" $base -f "$jvm/v.yaml" > /dev/null
+rm -rf "$jvm"
 rm -f strict.err
 exit $failed
 )
@@ -271,6 +289,28 @@ must_fail "is refused" --set config.SPRING_PROFILES_ACTIVE=local
 for key in SPRING_CONFIG_IMPORT SPRING_CONFIG_LOCATION SPRING_CONFIG_ADDITIONAL_LOCATION; do
   must_fail "extraEnv" --set "extraEnv[0].name=$key" --set "extraEnv[0].value=optional:configtree:/etc/fintechbankx/config/"
 done
+# Any suffix and spring.config.name (cicd-templates 2caa48f fbx.datasourceOverrideName),
+# spring.kafka.* and spring.ssl.* (protocol, trust store, SSL bundles), and the chart-owned
+# deployment marker FBX_DEPLOYED in any spelling. Keys go through a values file, so
+# spring.config.import[0] stays one key.
+keys="$(mktemp -d)"
+for key in SPRING_CONFIG_IMPORT_0 "'spring.config.import[0]'" SPRING_CONFIG_LOCATION_0 SPRING_CONFIG_ADDITIONAL_LOCATION_0 \
+           SPRING_CONFIG_NAME spring.config.name SPRING_KAFKA_SECURITY_PROTOCOL spring.kafka.bootstrap-servers \
+           SPRING_KAFKA_PROPERTIES_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM SPRING_SSL_BUNDLE_PEM_RDS_TRUSTSTORE_CERTIFICATE \
+           spring.ssl.bundle.jks.x.truststore.location FBX_DEPLOYED fbx.deployed Fbx-Deployed; do
+  v="$keys/$(printf 'config %s' "$key" | tr -c 'A-Za-z0-9._-' '_').yaml"
+  printf 'config:\n  %s: x\n' "$key" > "$v"
+  must_fail "is refused" -f "$v"
+  v="$keys/$(printf 'extraEnv %s' "$key" | tr -c 'A-Za-z0-9._-' '_').yaml"
+  printf 'extraEnv:\n  - name: %s\n    value: x\n' "$key" > "$v"
+  must_fail "extraEnv" -f "$v"
+done
+for name in JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS JAVA_OPTS; do
+  v="$keys/extraEnv_${name}_valueFrom.yaml"
+  printf 'extraEnv:\n  - name: %s\n    valueFrom:\n      secretKeyRef: {name: s, key: k}\n' "$name" > "$v"
+  must_fail "extraEnv" -f "$v"
+done
+rm -rf "$keys"
 rm -f override.err
 exit $failed
 )
@@ -317,4 +357,40 @@ assert env.get("DATABASE_CA_BUNDLE") == "/etc/fintechbankx/rds-ca/global-bundle.
 print("migration Job sets DATABASE_CA_BUNDLE")
 PY
 rm -f job.yaml
+)
+
+echo "--- The chart renders the deployment marker FBX_DEPLOYED=true on every container that runs the TLS assertion"
+(
+# AwsTransportSecurityConfiguration is registered whatever the profiles; FBX_DEPLOYED makes it
+# enforce (aws plus kafka-msk or kafka-strimzi, no local or test profile) and makes
+# DatabaseMigrationCommand require DATABASE_CA_BUNDLE. Rendered directly, never from values.
+chart=deploy/helm/consent-authorization-service
+base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
+base="$base --set config.DB_URL=jdbc:postgresql://ci:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
+for profile in msk strimzi; do
+  helm template ci "$chart" $base --set kafka.profile=$profile > marker.yaml
+  python3 - marker.yaml "Deployment/consent-authorization-service,Job/migrate" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+want = set(sys.argv[2].split(","))
+containers = []
+for d in docs:
+    spec = None
+    if d["kind"] in ("Deployment", "Job"):
+        spec = d["spec"]["template"]["spec"]
+    elif d["kind"] == "CronJob":
+        spec = d["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    if spec:
+        containers += [(f"{d['kind']}/{c['name']}", c) for c in spec.get("initContainers", []) + spec["containers"]]
+assert {w for w, _ in containers} == want, f"expected containers {sorted(want)}, got {sorted(w for w, _ in containers)}"
+for where, c in containers:
+    env = [e for e in c.get("env", []) if e["name"] == "FBX_DEPLOYED"]
+    assert env == [{"name": "FBX_DEPLOYED", "value": "true"}], f"{where} must set FBX_DEPLOYED=true once, as a literal, got {env}"
+for cm in (d for d in docs if d["kind"] == "ConfigMap"):
+    assert not [k for k in (cm.get("data") or {}) if "".join(ch for ch in k.upper() if ch.isalnum()) == "FBXDEPLOYED"], \
+        f"ConfigMap {cm['metadata']['name']} must not carry FBX_DEPLOYED"
+print("FBX_DEPLOYED=true on " + ", ".join(sorted(w for w, _ in containers)))
+PY
+done
+rm -f marker.yaml
 )
