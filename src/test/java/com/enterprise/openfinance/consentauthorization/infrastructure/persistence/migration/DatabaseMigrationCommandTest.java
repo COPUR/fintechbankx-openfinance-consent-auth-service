@@ -55,6 +55,37 @@ class DatabaseMigrationCommandTest {
     }
 
     @Test
+    void withNoSettingAtAllTheOwnerConnectionMustVerifyTls() {
+        // Guardrail 4a single form: on by default, without DATABASE_CA_BUNDLE or any marker;
+        // the default bundle path is the one the chart mounts.
+        assertThatThrownBy(() -> DatabaseMigrationCommand.configure(Map.of(
+                "DB_URL", "jdbc:postgresql://aurora:5432/x?sslmode=require",
+                "FLYWAY_USER", "owner", "FLYWAY_PASSWORD", "p")::get))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageStartingWith("DB_URL must be jdbc:postgresql://")
+                .hasMessageContaining("sslmode=require is not verify-full");
+        Flyway flyway = DatabaseMigrationCommand.configure(Map.of(
+                "DB_URL", "jdbc:postgresql://aurora:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem",
+                "FLYWAY_USER", "owner", "FLYWAY_PASSWORD", "p")::get);
+        assertThat(flyway.getConfiguration().getSchemas()).containsExactly("sc_of_consent_authorization");
+    }
+
+    @Test
+    void onlyAnExplicitFalseSwitchesTheCheckOff() {
+        // FINTECHBANKX_TLS_ENFORCE is fintechbankx.tls.enforce as an environment variable; the
+        // chart refuses it, so only tests and local runs set it.
+        Flyway flyway = DatabaseMigrationCommand.configure(Map.of("DB_URL", "jdbc:postgresql://localhost:5432/x",
+                "FLYWAY_USER", "owner", "FLYWAY_PASSWORD", "p", "FINTECHBANKX_TLS_ENFORCE", "false")::get);
+        assertThat(flyway.getConfiguration().getSchemas()).containsExactly("sc_of_consent_authorization");
+        for (String value : new String[] {"true", "", "no", "0", "flase"}) {
+            assertThatThrownBy(() -> DatabaseMigrationCommand.configure(Map.of("DB_URL", "jdbc:postgresql://localhost:5432/x",
+                    "FLYWAY_USER", "owner", "FLYWAY_PASSWORD", "p", "FINTECHBANKX_TLS_ENFORCE", value)::get))
+                    .as(value).isInstanceOf(IllegalStateException.class)
+                    .hasMessageStartingWith("DB_URL must be jdbc:postgresql://");
+        }
+    }
+
+    @Test
     void withTheDeploymentMarkerTheCaBundleIsRequired() {
         // Round 8: the chart renders FBX_DEPLOYED=true on the migration Job; without
         // DATABASE_CA_BUNDLE the TLS check of DB_URL would be skipped.
