@@ -282,3 +282,22 @@ PY
 done
 rm -f profile.yaml
 )
+
+echo "--- Migration Job passes the RDS CA bundle path to DatabaseMigrationCommand"
+(
+# DatabaseMigrationCommand applies JdbcTlsUrlPolicy to DB_URL when DATABASE_CA_BUNDLE is set.
+chart=deploy/helm/consent-authorization-service
+helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.tag=t \
+  --set "networkPolicy.dataSubnetCidrs={10.20.0.0/24}" \
+  --set "config.DB_URL=jdbc:postgresql://ci:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem" \
+  --show-only templates/migration-job.yaml > job.yaml
+python3 - job.yaml <<'PY'
+import sys, yaml
+job = next(d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d["kind"] == "Job")
+env = {e["name"]: e.get("value") for e in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+assert env.get("DATABASE_CA_BUNDLE") == "/etc/fintechbankx/rds-ca/global-bundle.pem", \
+    f"migration Job must set DATABASE_CA_BUNDLE to the mounted bundle, got {env.get('DATABASE_CA_BUNDLE')}"
+print("migration Job sets DATABASE_CA_BUNDLE")
+PY
+rm -f job.yaml
+)

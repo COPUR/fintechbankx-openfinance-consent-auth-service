@@ -32,4 +32,25 @@ class DatabaseMigrationCommandTest {
         assertThatThrownBy(() -> DatabaseMigrationCommand.configure(Map.of("DB_URL", "u", "FLYWAY_USER", "o")::get))
                 .isInstanceOf(IllegalStateException.class).hasMessage("FLYWAY_PASSWORD is required for the database migration");
     }
+
+    @Test
+    void withTheChartsCaBundleTheOwnerConnectionMustVerifyTlsAgainstIt() {
+        String bundle = "/etc/fintechbankx/rds-ca/global-bundle.pem";
+        String verified = "jdbc:postgresql://aurora:5432/x?sslmode=verify-full&sslrootcert=" + bundle;
+
+        Flyway flyway = DatabaseMigrationCommand.configure(Map.of("DB_URL", verified,
+                "FLYWAY_USER", "owner", "FLYWAY_PASSWORD", "p", "DATABASE_CA_BUNDLE", bundle)::get);
+        assertThat(flyway.getConfiguration().getSchemas()).containsExactly("sc_of_consent_authorization");
+
+        assertThatThrownBy(() -> DatabaseMigrationCommand.configure(Map.of("DB_URL", verified + "&sslmode=disable",
+                "FLYWAY_USER", "owner", "FLYWAY_PASSWORD", "p", "DATABASE_CA_BUNDLE", bundle)::get))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageStartingWith("DB_URL must be jdbc:postgresql://")
+                .hasMessageContaining("sslmode=disable is not verify-full");
+        assertThatThrownBy(() -> DatabaseMigrationCommand.configure(Map.of(
+                "DB_URL", verified + "&sslfactory=org.postgresql.ssl.NonValidatingFactory",
+                "FLYWAY_USER", "owner", "FLYWAY_PASSWORD", "p", "DATABASE_CA_BUNDLE", bundle)::get))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("sslfactory is refused");
+    }
 }
