@@ -81,6 +81,9 @@ spec:
               value: {{ .Values.serviceAccount.name | quote }}
             - name: METRICS_SQUAD_TAG
               value: {{ .Release.Namespace | quote }}
+            # The startup TLS assertion requires DB_URL's sslrootcert to be this mounted bundle.
+            - name: DATABASE_CA_BUNDLE
+              value: {{ printf "%s/%s" .Values.databaseCaBundle.mountPath .Values.databaseCaBundle.key | quote }}
           {{- if eq .Values.kafka.profile "strimzi" }}
             - name: KAFKA_TLS_CERT
               valueFrom:

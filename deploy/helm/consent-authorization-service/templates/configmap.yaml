@@ -15,7 +15,9 @@ metadata:
   labels:
     {{- include "consent.labels" . | nindent 4 }}
 data:
-  SPRING_PROFILES_ACTIVE: {{ include "consent.kafkaProfile" . | quote }}
+  # aws runs the startup TLS assertion (AwsTransportSecurityConfiguration): DB_URL verified
+  # against DATABASE_CA_BUNDLE, Kafka SASL_SSL (SSL with kafka-strimzi).
+  SPRING_PROFILES_ACTIVE: {{ printf "aws,%s" (include "consent.kafkaProfile" .) | quote }}
   # Flyway runs only in the migration Job, as the schema owner; the runtime role owns nothing.
   SPRING_FLYWAY_ENABLED: "false"
   {{- range $key, $value := .Values.config }}
