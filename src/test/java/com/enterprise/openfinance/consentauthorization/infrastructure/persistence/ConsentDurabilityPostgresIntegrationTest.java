@@ -436,6 +436,59 @@ class ConsentDurabilityPostgresIntegrationTest {
                 .as("local to that transaction").isEqualTo("0");
     }
 
+    @Test
+    @org.junit.jupiter.api.Timeout(30)
+    void aReadThatRacesTheSweepReturnsTheExpiredConsentInsteadOfAConflict() throws Exception {
+        Consent due = consentManagement.createConsent(command("CUST-READ-RACE", Set.of()));
+        backdateExpiry(due.getConsentId());
+        java.util.concurrent.CountDownLatch swept = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            // Another replica's sweep: the consent is EXPIRED in its transaction, which still holds the row.
+            Future<Integer> sweep = executor.submit(() -> transactions.execute(status -> {
+                int expired = consentExpiry.expireDueConsents(50);
+                swept.countDown();
+                try {
+                    release.await(20, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return expired;
+            }));
+            Future<java.util.Optional<Consent>> read;
+            try {
+                assertThat(swept.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                // The TPP's read sees the committed (still PENDING, past expiry) row and tries to expire it too.
+                read = executor.submit(() -> consentManagement.getConsent(due.getConsentId()));
+                awaitABackendWaitingForALock();
+            } finally {
+                release.countDown();
+            }
+            assertThat(sweep.get(20, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(1);
+            assertThat(read.get(20, java.util.concurrent.TimeUnit.SECONDS))
+                    .as("the read answers with the sweep's result, not 409")
+                    .hasValueSatisfying(consent -> assertThat(consent.getStatus()).isEqualTo(ConsentStatus.EXPIRED));
+        }
+
+        assertThat(jdbc.queryForObject("select count(*) from " + SCHEMA + "outbox_event where aggregate_id = ? "
+                + "and payload->>'eventType' = 'OpenFinance.Consent.Expired.v1'", Long.class, due.getConsentId()))
+                .as("one EXPIRED event, the sweep's").isOne();
+    }
+
+    private void awaitABackendWaitingForALock() throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (System.nanoTime() < deadline) {
+            Long waiting = jdbc.queryForObject("select count(*) from pg_stat_activity "
+                    + "where datname = current_database() and wait_event_type = 'Lock'", Long.class);
+            if (waiting != null && waiting > 0) {
+                return;
+            }
+            Thread.sleep(20);
+        }
+        throw new AssertionError("no backend waited for the sweep's row lock");
+    }
+
     private void backdateExpiry(String consentId) {
         jdbc.update("update " + SCHEMA + "consents set created_at = now() - interval '2 hours', "
                 + "expires_at = now() - interval '1 minute' where consent_id = ?", consentId);

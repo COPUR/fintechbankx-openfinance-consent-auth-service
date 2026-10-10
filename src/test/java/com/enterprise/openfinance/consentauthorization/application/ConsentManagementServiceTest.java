@@ -225,7 +225,40 @@ class ConsentManagementServiceTest {
         assertThat(service.hasActiveConsentForScopes(" ", Set.of("read_accounts"))).isFalse();
     }
 
-    private static final class InMemoryStore implements ConsentStore {
+    @Test
+    void aReadThatLosesTheExpiryRaceToTheSweepReturnsTheSweptConsent() {
+        Instant expiresAt = NOW.minusSeconds(60);
+        Consent stale = consentAt(ConsentStatus.PENDING, expiresAt, 0);
+        Consent swept = consentAt(ConsentStatus.EXPIRED, expiresAt, 1);
+        List<ConsentLifecycleEvent> events = new ArrayList<>();
+        ConsentStore racingStore = new InMemoryStore() {
+            private int reads;
+
+            @Override
+            public Optional<Consent> findById(String consentId) {
+                return Optional.of(reads++ == 0 ? stale : swept); // the sweep commits in between
+            }
+
+            @Override
+            public Consent save(Consent consent) {
+                throw new org.springframework.dao.OptimisticLockingFailureException("consent was changed concurrently");
+            }
+        };
+        ConsentManagementService service = new ConsentManagementService(racingStore, events::add, OWNED, FIXED_CLOCK);
+
+        assertThat(service.getConsent("CONSENT-RACE")).hasValueSatisfying(consent -> {
+            assertThat(consent.getStatus()).isEqualTo(ConsentStatus.EXPIRED);
+            assertThat(consent.getVersion()).as("the sweep's row").isEqualTo(1);
+        });
+        assertThat(events).as("the sweep recorded the EXPIRED fact").isEmpty();
+    }
+
+    private static Consent consentAt(ConsentStatus status, Instant expiresAt, long version) {
+        return Consent.restore("CONSENT-RACE", "CUST-RACE", "TPP-RACE", Set.of("ReadAccounts"), Set.of(), Set.of(),
+                "PFM", expiresAt.minusSeconds(3600), expiresAt, status, null, null, null, version);
+    }
+
+    private static class InMemoryStore implements ConsentStore {
         private final ConcurrentHashMap<String, Consent> data = new ConcurrentHashMap<>();
 
         @Override
