@@ -12,7 +12,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: {{ include "consent.name" . }}
-  namespace: {{ include "consent.namespace" . }}
+  namespace: {{ include "consent.namespace" . | quote }}
   labels:
     {{- include "consent.labels" . | nindent 4 }}
 spec:
@@ -27,17 +27,17 @@ spec:
         {{- range $np.ingressNamespaces }}
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ . }}
+              kubernetes.io/metadata.name: {{ . | quote }}
         {{- end }}
       ports:
-        - port: {{ .Values.service.port }}
+        - port: {{ .Values.service.port | int }}
           protocol: TCP
     - from:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ $np.monitoringNamespace }}
+              kubernetes.io/metadata.name: {{ $np.monitoringNamespace | quote }}
       ports:
-        - port: {{ .Values.service.managementPort }}
+        - port: {{ .Values.service.managementPort | int }}
           protocol: TCP
         - port: 15020   # Istio merged Prometheus metrics
           protocol: TCP
@@ -56,14 +56,14 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ $np.istioNamespace }}
+              kubernetes.io/metadata.name: {{ $np.istioNamespace | quote }}
       ports:
         - port: 15012
           protocol: TCP
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ $np.observabilityNamespace }}
+              kubernetes.io/metadata.name: {{ $np.observabilityNamespace | quote }}
       ports:
         - port: 4317
           protocol: TCP
@@ -72,7 +72,7 @@ spec:
     - to:
         {{- range $np.dataSubnetCidrs }}
         - ipBlock:
-            cidr: {{ . }}
+            cidr: {{ . | quote }}
         {{- end }}
       ports:
         - port: 5432
@@ -83,7 +83,7 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ $np.strimziNamespace }}
+              kubernetes.io/metadata.name: {{ $np.strimziNamespace | quote }}
       ports:
         - port: 9093
           protocol: TCP
@@ -91,7 +91,7 @@ spec:
     - to:
         {{- range $np.httpsEgressCidrs }}
         - ipBlock:
-            cidr: {{ . }}
+            cidr: {{ . | quote }}
         {{- end }}
       ports:
         - port: 443

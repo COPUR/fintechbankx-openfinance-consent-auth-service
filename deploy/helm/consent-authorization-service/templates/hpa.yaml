@@ -3,7 +3,7 @@ apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
   name: {{ include "consent.name" . }}
-  namespace: {{ include "consent.namespace" . }}
+  namespace: {{ include "consent.namespace" . | quote }}
   labels:
     {{- include "consent.labels" . | nindent 4 }}
 spec:
@@ -11,8 +11,8 @@ spec:
     apiVersion: apps/v1
     kind: Deployment
     name: {{ include "consent.name" . }}
-  minReplicas: {{ .Values.autoscaling.minReplicas }}
-  maxReplicas: {{ .Values.autoscaling.maxReplicas }}
+  minReplicas: {{ .Values.autoscaling.minReplicas | int }}
+  maxReplicas: {{ .Values.autoscaling.maxReplicas | int }}
   # CPU only: JVM heap does not shrink after load, so a memory target would never scale down.
   metrics:
     - type: Resource
@@ -20,7 +20,7 @@ spec:
         name: cpu
         target:
           type: Utilization
-          averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
+          averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage | int }}
   behavior:
     scaleUp:
       stabilizationWindowSeconds: 30
