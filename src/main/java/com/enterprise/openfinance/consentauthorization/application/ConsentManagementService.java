@@ -10,7 +10,10 @@ import com.enterprise.openfinance.consentauthorization.domain.port.in.ConsentMan
 import com.enterprise.openfinance.consentauthorization.domain.port.out.AccountOwnershipPort;
 import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentEventPort;
 import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentStore;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
@@ -27,13 +30,23 @@ public class ConsentManagementService implements ConsentManagementUseCase {
     private final ConsentEventPort consentEventPort;
     private final AccountOwnershipPort accountOwnership;
     private final Clock clock;
+    private final ConsentExpiryService expiry;
 
     public ConsentManagementService(ConsentStore consentStore, ConsentEventPort consentEventPort,
                                     AccountOwnershipPort accountOwnership, Clock clock) {
+        this(consentStore, consentEventPort, accountOwnership, clock,
+                new ConsentExpiryService(consentStore, consentEventPort, clock));
+    }
+
+    @Autowired
+    public ConsentManagementService(ConsentStore consentStore, ConsentEventPort consentEventPort,
+                                    AccountOwnershipPort accountOwnership, Clock clock,
+                                    ConsentExpiryService expiry) {
         this.consentStore = consentStore;
         this.consentEventPort = consentEventPort;
         this.accountOwnership = accountOwnership;
         this.clock = clock;
+        this.expiry = expiry;
     }
 
     @Override
@@ -44,12 +57,19 @@ public class ConsentManagementService implements ConsentManagementUseCase {
         return saved;
     }
 
+    /**
+     * Reads run outside a surrounding transaction: a consent found past its expiry is
+     * expired in a transaction of its own (see refreshExpiryState), and a re-read after
+     * losing the race to the sweep must see the sweep's committed row, not a cached one.
+     */
     @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Optional<Consent> getConsent(String consentId) {
         return consentStore.findById(consentId).map(this::refreshExpiryState);
     }
 
     @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<Consent> listConsentsByCustomer(String customerId) {
         return consentStore.findByCustomerId(customerId).stream()
                 .map(this::refreshExpiryState)
@@ -95,6 +115,7 @@ public class ConsentManagementService implements ConsentManagementUseCase {
     }
 
     @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public boolean hasActiveConsentForScopes(String consentId, Set<String> requiredScopes) {
         if (consentId == null || consentId.isBlank()) {
             return false;
@@ -106,15 +127,23 @@ public class ConsentManagementService implements ConsentManagementUseCase {
                 .orElse(false);
     }
 
+    /**
+     * A consent past its expiry becomes EXPIRED when it is read. If the expiry sweep
+     * holds or has already changed the row, the write fails on the optimistic lock;
+     * the sweep has expired it (and recorded the event), so the committed row is
+     * re-read and returned instead of answering 409.
+     */
     private Consent refreshExpiryState(Consent consent) {
         ConsentStatus previousStatus = consent.getStatus();
         consent.isActive(Instant.now(clock));
-        if (previousStatus != consent.getStatus()) {
-            Consent saved = consentStore.save(consent);
-            publish(saved, ConsentEventType.EXPIRED, Instant.now(clock));
-            return saved;
+        if (previousStatus == consent.getStatus()) {
+            return consent;
         }
-        return consent;
+        try {
+            return expiry.expire(consent);
+        } catch (OptimisticLockingFailureException concurrentUpdate) {
+            return consentStore.findById(consent.getConsentId()).orElseThrow(() -> concurrentUpdate);
+        }
     }
 
     private void publish(Consent consent, ConsentEventType eventType, Instant occurredAt) {

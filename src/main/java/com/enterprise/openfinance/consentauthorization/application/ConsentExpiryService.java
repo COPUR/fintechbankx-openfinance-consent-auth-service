@@ -7,6 +7,7 @@ import com.enterprise.openfinance.consentauthorization.domain.port.in.ConsentExp
 import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentEventPort;
 import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentStore;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
@@ -43,5 +44,18 @@ public class ConsentExpiryService implements ConsentExpiryUseCase {
             }
         }
         return expired;
+    }
+
+    /**
+     * Expires one consent a read found past its expiry, with its EXPIRED event, in a
+     * transaction of its own: if the sweep holds or has already changed the row, the
+     * optimistic-lock failure rolls back only this write, and the caller can re-read.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public Consent expire(Consent consent) {
+        Instant now = Instant.now(clock);
+        Consent saved = consentStore.save(consent);
+        consentEventPort.publish(ConsentLifecycleEvent.from(saved, ConsentEventType.EXPIRED, now));
+        return saved;
     }
 }
