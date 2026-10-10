@@ -196,6 +196,16 @@ scripts/ops/outbox-park.sh "<consent service conninfo>" replay <event-id> "<reas
 
 An operator park is counted once (`outbox_parked_events_total{exception="OperatorPark"}`, column `park_counted`) by whichever replica next holds the relay lock: the relay at the start of each run, and a scheduled count (`openfinance.outbox.park-count`, every minute, on by default) that runs also while the relay is off. Before cutover step 5 (relay off) a park is therefore counted within about a minute, not delayed until the relay is enabled; with `park-count.enabled=false` and the relay off it would be counted late, never lost. `replay` resets `park_counted = false`, so a later park is counted again; any hand-written replay SQL must do the same. Rows parked before V6 count as already counted.
 
+Parks during cutover steps 1 to 4 (platform ruling). Operator parks are counted during these steps as well, and the **`OutboxEventsParked`** warning stays active. Do not disable `openfinance.outbox.park-count` and do not drop or relabel `outbox_parked_events_total` to keep the warning quiet. If parity checks or backfill corrections are expected to park rows, the operator creates an Alertmanager silence for the window of steps 1 to 4, with the change ticket in the comment, and expires it as step 5 starts:
+
+```
+alertname="OutboxEventsParked"
+service="svc-of-consent-authorization"
+namespace="open-finance"
+```
+
+`service` is the common Micrometer tag (`management.metrics.tags.service`) and `namespace` is the pod namespace that Prometheus attaches (chart value `namespace`). Together they match this service only, so other relays in `open-finance` still alert.
+
 ## 7. Verification
 
 - `./gradlew clean check` runs the unit, API and ArchUnit tests and JaCoCo (at least 0.85). With `TEST_DB_URL` it also runs the PostgreSQL tests (Flyway, locking, single-use codes, outbox, runtime role); in CI they fail instead of skipping when `TEST_DB_URL` is missing.
