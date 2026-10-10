@@ -11,9 +11,12 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -83,9 +86,13 @@ class DirectoryAccountOwnershipAdapterTest {
     void aTimeoutFailsClosed() {
         delayMillis = 1500;
 
+        // Depending on the JDK and on when the timer fires, the client throws
+        // HttpTimeoutException or its subclass HttpConnectTimeoutException. The adapter
+        // drops the cause on purpose (it can echo the ids), so the type is checked through
+        // the class name it keeps: any java.net.http HttpTimeoutException passes.
         assertThatThrownBy(() -> adapter(Duration.ofMillis(200)).isOwnedBy("CUST-1", "ACC-1"))
                 .isInstanceOf(AccountDirectoryUnavailableException.class)
-                .hasMessage("account directory unreachable (HttpTimeoutException)");
+                .satisfies(e -> assertThat(HttpTimeoutException.class).isAssignableFrom(transportExceptionType(e)));
     }
 
     @Test
@@ -97,7 +104,13 @@ class DirectoryAccountOwnershipAdapterTest {
 
         assertThatThrownBy(() -> adapter.isOwnedBy("CUST-1", "ACC-1"))
                 .isInstanceOf(AccountDirectoryUnavailableException.class)
-                .hasMessage("account directory unreachable (HttpTimeoutException)");
+                .satisfies(e -> assertThat(HttpTimeoutException.class).isAssignableFrom(transportExceptionType(e)));
+    }
+
+    private static Class<?> transportExceptionType(Throwable e) throws ClassNotFoundException {
+        Matcher name = Pattern.compile("^account directory unreachable \\((\\w+)\\)$").matcher(e.getMessage());
+        assertThat(name.matches()).as("message names the transport exception: %s", e.getMessage()).isTrue();
+        return Class.forName("java.net.http." + name.group(1));
     }
 
     @Test
