@@ -59,7 +59,10 @@ databaseCaBundle:
   key: global-bundle.pem
   mountPath: /etc/fintechbankx/rds-ca
 
-# Non-secret runtime settings, rendered into a ConfigMap.
+# Non-secret runtime settings, rendered into a ConfigMap. The render fails for
+# SPRING_CONFIG_IMPORT, SPRING_CONFIG_LOCATION, SPRING_CONFIG_ADDITIONAL_LOCATION,
+# SPRING_APPLICATION_JSON and SPRING_PROFILES_* here (chart-rendered only), and for any
+# extraEnv: this chart renders none.
 config:
   # Required: deploy/terraform output jdbc_url. It must verify Aurora's certificate against
   # databaseCaBundle; rendering fails otherwise:

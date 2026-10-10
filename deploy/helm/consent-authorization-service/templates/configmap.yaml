@@ -5,6 +5,7 @@
 {{- $root := printf "%s/%s" .Values.databaseCaBundle.mountPath .Values.databaseCaBundle.key }}
 {{- include "consent.strictJdbcUrl" (dict "key" "DB_URL" "url" $url "root" $root) }}
 {{- include "consent.refuseDatasourceOverrides" (dict "config" .Values.config "urlKeys" (list "DB_URL")) }}
+{{- include "consent.refuseConfigOverrides" (dict "config" .Values.config "extraEnv" .Values.extraEnv) }}
 {{- $_ := required "config.DPOP_PUBLIC_BASE_URL is required (public gateway origin TPPs sign in DPoP htu)" .Values.config.DPOP_PUBLIC_BASE_URL }}
 apiVersion: v1
 kind: ConfigMap
