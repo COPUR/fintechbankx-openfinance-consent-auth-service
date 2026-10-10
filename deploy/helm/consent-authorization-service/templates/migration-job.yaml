@@ -15,18 +15,18 @@ metadata:
     helm.sh/hook-weight: "-10"
     helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  refreshInterval: {{ .Values.externalSecret.refreshInterval }}
+  refreshInterval: {{ .Values.externalSecret.refreshInterval | quote }}
   secretStoreRef:
     kind: ClusterSecretStore
-    name: {{ .Values.externalSecret.storeName }}
+    name: {{ .Values.externalSecret.storeName | quote }}
   target:
     name: {{ include "consent.name" . }}-db-migration
     creationPolicy: Owner
   data:
-    - secretKey: FLYWAY_PASSWORD
+    - secretKey: "FLYWAY_PASSWORD"
       remoteRef:
-        key: {{ $prefix }}/db-migration
-        property: password
+        key: {{ printf "%s/db-migration" $prefix | quote }}
+        property: "password"
 ---
 # Applies the Flyway migrations as the schema owner before the new pods start
 # (DatabaseMigrationCommand). The pod runs in the mesh's namespace under its policies,
@@ -46,14 +46,14 @@ metadata:
     helm.sh/hook-weight: "0"
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 spec:
-  backoffLimit: {{ .Values.migration.backoffLimit }}
-  activeDeadlineSeconds: {{ .Values.migration.activeDeadlineSeconds }}
+  backoffLimit: {{ .Values.migration.backoffLimit | int }}
+  activeDeadlineSeconds: {{ .Values.migration.activeDeadlineSeconds | int }}
   ttlSecondsAfterFinished: 3600
   template:
     metadata:
       labels:
         {{- include "consent.migrationSelectorLabels" . | nindent 8 }}
-        fintechbankx.io/service-id: {{ .Values.serviceId }}
+        fintechbankx.io/service-id: {{ .Values.serviceId | quote }}
         sidecar.istio.io/inject: "false"
     spec:
       # The chart's ServiceAccount is created after pre-install hooks, and the Job needs
@@ -68,8 +68,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: migrate
-          image: "{{ required "image.repository is required" .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          image: {{ printf "%s:%s" (required "image.repository is required" .Values.image.repository) (required "image.tag is required" .Values.image.tag) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
           command: ["java", "-cp", "/app/BOOT-INF/classes:/app/BOOT-INF/lib/*",
                     "com.enterprise.openfinance.consentauthorization.infrastructure.persistence.migration.DatabaseMigrationCommand"]
           env:
@@ -104,7 +104,7 @@ spec:
             - name: tmp
               mountPath: /tmp
             - name: rds-ca-bundle
-              mountPath: {{ .Values.databaseCaBundle.mountPath }}
+              mountPath: {{ .Values.databaseCaBundle.mountPath | quote }}
               readOnly: true
       volumes:
         - name: tmp
@@ -112,8 +112,8 @@ spec:
         # Platform trust-manager bundle; JDBC verifies Aurora's certificate with it.
         - name: rds-ca-bundle
           configMap:
-            name: {{ .Values.databaseCaBundle.configMapName }}
+            name: {{ .Values.databaseCaBundle.configMapName | quote }}
             items:
-              - key: {{ .Values.databaseCaBundle.key }}
-                path: {{ .Values.databaseCaBundle.key }}
+              - key: {{ .Values.databaseCaBundle.key | quote }}
+                path: {{ .Values.databaseCaBundle.key | quote }}
 {{- end }}

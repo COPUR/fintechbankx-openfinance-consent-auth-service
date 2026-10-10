@@ -1,3 +1,54 @@
+{{- /*
+Platform datasource/TLS guard, vendored unchanged as _fbx_helpers.tpl (source, commit, path and sha256 in
+its header; platform chart README, "Vendoring the guard"). The adapter maps every
+value of this chart that feeds one of the guard's routes; a key left out is never checked:
+- config: .Values.config (ConfigMap, envFrom of the service container; DB_URL also the
+  migration Job's env).
+- extraEnv: .Values.extraEnv (refused whole by consent.refuseConfigOverrides, the chart renders
+  none) plus every env value the templates interpolate from values, so the guard refuses '$('
+  in them (Kubernetes expands $(VAR) in env[].value). SPRING_PROFILES_ACTIVE (aws plus the
+  kafka-* profile, configmap.yaml) and FBX_DEPLOYED are chart-rendered literals and are not
+  passed: the guard refuses every spring.profiles.* name it is given.
+- envFrom, extraEnvFrom: no such values; mapped so that a value set there (which no template
+  renders) is refused rather than ignored.
+- javaToolOptions: the chart has no such value and renders none; a value set there is refused
+  below. JVM options can only come from config.*, where the guard checks JAVA_TOOL_OPTIONS,
+  JDK_JAVA_OPTIONS and _JAVA_OPTIONS.
+- externalSecret.data / extraData as values: the chart renders its own entries only; a value
+  set there is refused below rather than ignored.
+- databaseCa: databaseCaBundle, always mounted (enabled), so every JDBC URL must carry
+  sslrootcert=<mountPath>/<key>.
+- kafka.runtime: kafka.profile (msk or strimzi, the same names).
+- externalSecret: data = the entries externalsecret.yaml renders (db, oidc-client,
+  internal-auth), extraData = the migration Job's ExternalSecret (db-migration; it renders
+  whenever migration.enabled), dataFrom = any dataFrom either renders plus
+  .Values.externalSecret.dataFrom (refused).
+*/ -}}
+{{- $env := list
+      (dict "name" "METRICS_APP_TAG" "value" (toString .Values.serviceAccount.name))
+      (dict "name" "DATABASE_CA_BUNDLE" "value" (printf "%s/%s" .Values.databaseCaBundle.mountPath .Values.databaseCaBundle.key))
+      (dict "name" "FLYWAY_USER" "value" (toString .Values.migration.ownerRole))
+      (dict "name" "DB_RUNTIME_ROLE" "value" (toString .Values.config.DB_USERNAME)) -}}
+{{- $app := fromYaml (include "consent.renderedSecretData" (dict "root" . "template" "externalsecret.yaml")) -}}
+{{- $migration := fromYaml (include "consent.renderedSecretData" (dict "root" . "template" "migration-job.yaml")) -}}
+{{- if .Values.javaToolOptions -}}
+{{- fail "javaToolOptions is not supported by this chart (it renders no JAVA_TOOL_OPTIONS of its own); set config.JAVA_TOOL_OPTIONS, which the guard checks" -}}
+{{- end -}}
+{{- range $k := list "data" "extraData" -}}
+{{- if index ($.Values.externalSecret | default dict) $k -}}
+{{- fail (printf "externalSecret.%s is not supported by this chart: it renders its own ExternalSecret entries (templates/externalsecret.yaml), which the guard checks" $k) -}}
+{{- end -}}
+{{- end -}}
+{{- include "fbx.guard" (dict "Values" (dict
+      "config" .Values.config
+      "extraEnv" (concat (.Values.extraEnv | default list) $env)
+      "envFrom" .Values.envFrom
+      "extraEnvFrom" .Values.extraEnvFrom
+      "javaToolOptions" ""
+      "databaseCa" (dict "enabled" true "mountPath" .Values.databaseCaBundle.mountPath "key" .Values.databaseCaBundle.key)
+      "kafka" (dict "runtime" .Values.kafka.profile)
+      "externalSecret" (dict "enabled" true "data" ($app.data | default list) "extraData" ($migration.data | default list)
+        "dataFrom" (concat ($app.dataFrom | default list) ($migration.dataFrom | default list) (.Values.externalSecret.dataFrom | default list))))) -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,7 +58,7 @@ metadata:
     {{- include "consent.labels" . | nindent 4 }}
 spec:
   {{- if not .Values.autoscaling.enabled }}
-  replicas: {{ .Values.replicaCount }}
+  replicas: {{ .Values.replicaCount | int }}
   {{- end }}
   revisionHistoryLimit: 5
   strategy:
@@ -25,14 +76,14 @@ spec:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         prometheus.io/scrape: "true"
-        prometheus.io/port: {{ .Values.service.managementPort | quote }}
+        prometheus.io/port: {{ .Values.service.managementPort | toString | quote }}
         prometheus.io/path: /actuator/prometheus
         {{- if eq .Values.kafka.profile "strimzi" }}
         # Strimzi listeners terminate mTLS themselves; only with the kafka-strimzi profile.
         traffic.sidecar.istio.io/excludeOutboundPorts: "9093"
         {{- end }}
     spec:
-      serviceAccountName: {{ .Values.serviceAccount.name }}
+      serviceAccountName: {{ .Values.serviceAccount.name | quote }}
       terminationGracePeriodSeconds: 45
       securityContext:
         runAsNonRoot: true
@@ -42,13 +93,13 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       topologySpreadConstraints:
-        - maxSkew: {{ .Values.topologySpread.maxSkew }}
+        - maxSkew: {{ .Values.topologySpread.maxSkew | int }}
           topologyKey: topology.kubernetes.io/zone
           whenUnsatisfiable: DoNotSchedule
           labelSelector:
             matchLabels:
               {{- include "consent.selectorLabels" . | nindent 14 }}
-        - maxSkew: {{ .Values.topologySpread.maxSkew }}
+        - maxSkew: {{ .Values.topologySpread.maxSkew | int }}
           topologyKey: kubernetes.io/hostname
           whenUnsatisfiable: ScheduleAnyway
           labelSelector:
@@ -56,13 +107,13 @@ spec:
               {{- include "consent.selectorLabels" . | nindent 14 }}
       containers:
         - name: consent-authorization-service
-          image: "{{ required "image.repository is required" .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          image: {{ printf "%s:%s" (required "image.repository is required" .Values.image.repository) (required "image.tag is required" .Values.image.tag) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
           ports:
             - name: http
-              containerPort: {{ .Values.service.port }}
+              containerPort: {{ .Values.service.port | int }}
             - name: http-management
-              containerPort: {{ .Values.service.managementPort }}
+              containerPort: {{ .Values.service.managementPort | int }}
           envFrom:
             - configMapRef:
                 name: {{ include "consent.name" . }}
@@ -93,17 +144,17 @@ spec:
             - name: KAFKA_TLS_CERT
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.kafka.strimzi.tlsSecretName }}
+                  name: {{ .Values.kafka.strimzi.tlsSecretName | quote }}
                   key: user.crt
             - name: KAFKA_TLS_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.kafka.strimzi.tlsSecretName }}
+                  name: {{ .Values.kafka.strimzi.tlsSecretName | quote }}
                   key: user.key
             - name: KAFKA_TLS_CA
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.kafka.strimzi.tlsSecretName }}
+                  name: {{ .Values.kafka.strimzi.tlsSecretName | quote }}
                   key: ca.crt
           {{- end }}
           startupProbe:
@@ -139,7 +190,7 @@ spec:
             - name: tmp
               mountPath: /tmp
             - name: rds-ca-bundle
-              mountPath: {{ .Values.databaseCaBundle.mountPath }}
+              mountPath: {{ .Values.databaseCaBundle.mountPath | quote }}
               readOnly: true
       volumes:
         - name: tmp
@@ -147,7 +198,7 @@ spec:
         # Platform trust-manager bundle; JDBC verifies Aurora's certificate with it.
         - name: rds-ca-bundle
           configMap:
-            name: {{ .Values.databaseCaBundle.configMapName }}
+            name: {{ .Values.databaseCaBundle.configMapName | quote }}
             items:
-              - key: {{ .Values.databaseCaBundle.key }}
-                path: {{ .Values.databaseCaBundle.key }}
+              - key: {{ .Values.databaseCaBundle.key | quote }}
+                path: {{ .Values.databaseCaBundle.key | quote }}
