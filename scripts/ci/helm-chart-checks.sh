@@ -227,3 +227,33 @@ must_fail config.JAVA_TOOL_OPTIONS --set "config.DB_URL=$good" --set "config.JAV
 rm -f strict.err
 exit $failed
 )
+
+echo "--- Chart refuses configuration imports and profile overrides in config and extraEnv"
+(
+# Round 5: SPRING_CONFIG_IMPORT, SPRING_CONFIG_LOCATION and SPRING_CONFIG_ADDITIONAL_LOCATION
+# can load a whole other configuration (datasource included). A configtree is allowed only
+# as a chart-rendered value on optional:configtree:/etc/fintechbankx/config/; this chart
+# renders none. The active profiles are chart-rendered too (they gate the startup TLS check).
+chart=deploy/helm/consent-authorization-service
+base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
+base="$base --set config.DB_URL=jdbc:postgresql://ci:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
+failed=0
+must_fail() {  # <expected text in the error> <helm args...>
+  local expect="$1"; shift
+  if helm template ci "$chart" $base "$@" > /dev/null 2> override.err; then
+    echo "chart rendered with: $*"; failed=1
+  elif ! grep -q -- "$expect" override.err; then
+    echo "render failed for another reason than '$expect' with: $*"; cat override.err; failed=1
+  fi
+}
+for key in SPRING_CONFIG_IMPORT SPRING_CONFIG_LOCATION SPRING_CONFIG_ADDITIONAL_LOCATION 'spring\.config\.import'; do
+  must_fail "is refused" --set "config.$key=optional:configtree:/etc/fintechbankx/config/"
+done
+must_fail "is refused" --set 'config.SPRING_APPLICATION_JSON={"spring.config.import":"file:/tmp/x.yml"}'
+must_fail "is refused" --set config.SPRING_PROFILES_ACTIVE=local
+for key in SPRING_CONFIG_IMPORT SPRING_CONFIG_LOCATION SPRING_CONFIG_ADDITIONAL_LOCATION; do
+  must_fail "extraEnv" --set "extraEnv[0].name=$key" --set "extraEnv[0].value=optional:configtree:/etc/fintechbankx/config/"
+done
+rm -f override.err
+exit $failed
+)
