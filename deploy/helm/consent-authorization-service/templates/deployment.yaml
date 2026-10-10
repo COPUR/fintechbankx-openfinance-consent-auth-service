@@ -84,6 +84,11 @@ spec:
             # The startup TLS assertion requires DB_URL's sslrootcert to be this mounted bundle.
             - name: DATABASE_CA_BUNDLE
               value: {{ printf "%s/%s" .Values.databaseCaBundle.mountPath .Values.databaseCaBundle.key | quote }}
+            # Chart-owned deployment marker (never from values; config.FBX_DEPLOYED is refused):
+            # with it the startup TLS assertion is enforced whatever the profiles, and refuses
+            # to start without the aws profile (and kafka-msk or kafka-strimzi) or with a local profile.
+            - name: FBX_DEPLOYED
+              value: "true"
           {{- if eq .Values.kafka.profile "strimzi" }}
             - name: KAFKA_TLS_CERT
               valueFrom:

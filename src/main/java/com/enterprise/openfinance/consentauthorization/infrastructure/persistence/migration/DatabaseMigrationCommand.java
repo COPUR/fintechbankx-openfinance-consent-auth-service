@@ -15,7 +15,8 @@ import java.util.function.Function;
  * and DB_RUNTIME_ROLE (the DML-only role the repeatable grant migration targets).
  * When DATABASE_CA_BUNDLE is set (the chart sets it to the mounted RDS CA bundle),
  * DB_URL must pass {@link JdbcTlsUrlPolicy}: exactly one sslmode=verify-full and
- * exactly one sslrootcert equal to that path.
+ * exactly one sslrootcert equal to that path. With the chart-owned marker FBX_DEPLOYED,
+ * DATABASE_CA_BUNDLE is required.
  * The runtime container never receives the owner credential and runs with
  * spring.flyway.enabled=false.
  */
@@ -23,6 +24,8 @@ public final class DatabaseMigrationCommand {
 
     public static final String SCHEMA = "sc_of_consent_authorization";
     static final String DEFAULT_RUNTIME_ROLE = "consent_authorization_app";
+    /** Chart-owned deployment marker; with it the TLS check of DB_URL cannot be skipped. */
+    static final String DEPLOYED_MARKER = "FBX_DEPLOYED";
 
     private DatabaseMigrationCommand() {
     }
@@ -47,6 +50,9 @@ public final class DatabaseMigrationCommand {
         String caBundle = env.apply("DATABASE_CA_BUNDLE");
         if (caBundle != null && !caBundle.isBlank()) {
             JdbcTlsUrlPolicy.requireVerifiedTls("DB_URL", url, caBundle);
+        } else if (env.apply(DEPLOYED_MARKER) != null) {
+            throw new IllegalStateException("DATABASE_CA_BUNDLE is required when " + DEPLOYED_MARKER
+                    + " is set (chart-rendered migration Job): DB_URL must verify TLS against the mounted RDS CA bundle");
         }
         String runtimeRole = env.apply("DB_RUNTIME_ROLE");
         if (runtimeRole == null || runtimeRole.isBlank()) {
