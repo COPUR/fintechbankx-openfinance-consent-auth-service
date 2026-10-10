@@ -60,6 +60,7 @@ public class JpaConsentStore implements ConsentStore {
 
     @Override
     public List<Consent> lockDueForExpiry(Instant now, int limit) {
+        repository.limitLockWaitInThisTransaction();
         return repository.lockDueForExpiry(now, limit).stream()
                 .map(ConsentJpaEntity::toDomain)
                 .toList();

@@ -11,6 +11,13 @@ interface ConsentJpaRepository extends JpaRepository<ConsentJpaEntity, String> {
 
     List<ConsentJpaEntity> findByCustomerIdOrderByCreatedAtDesc(String customerId);
 
+    /**
+     * SET LOCAL lock_timeout = '2s' for the current transaction: the sweep skips locked
+     * rows, so it should never wait; if it does (SKIP LOCKED lost), it fails fast.
+     */
+    @Query(value = "select set_config('lock_timeout', '2s', true)", nativeQuery = true)
+    String limitLockWaitInThisTransaction();
+
     /** Due consents for the expiry sweep; SKIP LOCKED so replicas never take the same row (index ix_consents_expiry_due, V7). */
     @Query(value = """
         select * from consents
