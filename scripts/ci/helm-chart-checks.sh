@@ -257,3 +257,28 @@ done
 rm -f override.err
 exit $failed
 )
+
+echo "--- Pods run the aws profile with the mounted RDS CA bundle path (startup TLS assertion)"
+(
+# AwsTransportSecurityConfiguration fails startup under the aws profile unless DB_URL
+# verifies against DATABASE_CA_BUNDLE and Kafka is SASL_SSL (SSL with kafka-strimzi).
+chart=deploy/helm/consent-authorization-service
+base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
+base="$base --set config.DB_URL=jdbc:postgresql://ci:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
+for profile in msk strimzi; do
+  helm template ci "$chart" $base --set kafka.profile=$profile > profile.yaml
+  python3 - profile.yaml "aws,kafka-$profile" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+cm = next(d for d in docs if d["kind"] == "ConfigMap")
+assert cm["data"].get("SPRING_PROFILES_ACTIVE") == sys.argv[2], \
+    f"SPRING_PROFILES_ACTIVE must be {sys.argv[2]}, got {cm['data'].get('SPRING_PROFILES_ACTIVE')}"
+pod = next(d for d in docs if d["kind"] == "Deployment")["spec"]["template"]["spec"]
+env = {e["name"]: e.get("value") for e in pod["containers"][0].get("env", [])}
+assert env.get("DATABASE_CA_BUNDLE") == "/etc/fintechbankx/rds-ca/global-bundle.pem", \
+    f"service container must set DATABASE_CA_BUNDLE to the mounted bundle, got {env.get('DATABASE_CA_BUNDLE')}"
+print(f"profiles {sys.argv[2]}, DATABASE_CA_BUNDLE set")
+PY
+done
+rm -f profile.yaml
+)
