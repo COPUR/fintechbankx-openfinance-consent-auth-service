@@ -55,7 +55,7 @@ class OperatorParkCounterTest {
 
     private static OutboxEventJpaEntity operatorParked(String aggregateId) {
         OutboxEventJpaEntity row = new OutboxEventJpaEntity(UUID.randomUUID(), "Consent", aggregateId, 0L,
-                "OpenFinance.Consent.Created.v1", "evt.of.consent.created.v1", "{}", "corr-op", NOW);
+                "OpenFinance.Consent.Created.v1", "evt.of.consent.v1", "{}", "corr-op", NOW);
         ReflectionTestUtils.setField(row, "status", "PARKED");
         ReflectionTestUtils.setField(row, "parkedAt", NOW);
         ReflectionTestUtils.setField(row, "parkedReason", "park by ops: INC-7");

@@ -132,7 +132,7 @@ class ConsentDurabilityPostgresIntegrationTest {
         Map<String, Object> row = jdbc.queryForMap(
                 "select topic, aggregate_version, payload->>'eventType' as event_type, payload->'data'->'accountIds' as accounts "
                         + "from " + SCHEMA + "outbox_event where aggregate_id = ?", committed.getConsentId());
-        assertThat(row.get("topic")).isEqualTo("evt.of.consent.created.v1");
+        assertThat(row.get("topic")).isEqualTo("evt.of.consent.v1");
         assertThat(row.get("event_type")).isEqualTo("OpenFinance.Consent.Created.v1");
         assertThat(((Number) row.get("aggregate_version")).longValue()).isZero();
         assertThat(String.valueOf(row.get("accounts"))).as("the TPP's request is never published").isEqualTo("[]");
@@ -170,13 +170,14 @@ class ConsentDurabilityPostgresIntegrationTest {
                 .andExpect(status().isOk());
 
         List<String> versions = jdbc.queryForList(
-                "select topic || '@' || aggregate_version from " + SCHEMA + "outbox_event where aggregate_id = ? order by created_seq",
+                "select topic || ':' || event_type || '@' || aggregate_version from " + SCHEMA + "outbox_event where aggregate_id = ? order by created_seq",
                 String.class, consentId);
         assertThat(versions).containsExactly(
-                "evt.of.consent.created.v1@0", "evt.of.consent.authorized.v1@1", "evt.of.consent.revoked.v1@2");
+                "evt.of.consent.v1:OpenFinance.Consent.Created.v1@0", "evt.of.consent.v1:OpenFinance.Consent.Authorized.v1@1",
+                "evt.of.consent.v1:OpenFinance.Consent.Revoked.v1@2");
         assertThat(jdbc.queryForObject("select version from " + SCHEMA + "consents where consent_id = ?", Long.class, consentId))
                 .isEqualTo(2L);
-        assertThat(jdbc.queryForObject("select correlation_id from " + SCHEMA + "outbox_event where topic = 'evt.of.consent.created.v1'",
+        assertThat(jdbc.queryForObject("select correlation_id from " + SCHEMA + "outbox_event where event_type = 'OpenFinance.Consent.Created.v1'",
                 String.class)).isEqualTo("corr-pg-1");
         assertThat(jdbc.queryForObject("select count(*) from " + SCHEMA + "outbox_event where payload::text like '%customer request%'",
                 Long.class)).isZero();
@@ -383,8 +384,8 @@ class ConsentDurabilityPostgresIntegrationTest {
         assertThat(jdbc.queryForList("select consent_id || ':' || status from " + SCHEMA + "consents order by consent_id",
                 String.class)).containsExactlyInAnyOrder(authorized.getConsentId() + ":EXPIRED",
                 pending.getConsentId() + ":EXPIRED", stillValid.getConsentId() + ":PENDING");
-        assertThat(jdbc.queryForList("select aggregate_id from " + SCHEMA + "outbox_event where topic = "
-                + "'evt.of.consent.expired.v1'", String.class))
+        assertThat(jdbc.queryForList("select aggregate_id from " + SCHEMA + "outbox_event where event_type = "
+                + "'OpenFinance.Consent.Expired.v1'", String.class))
                 .containsExactlyInAnyOrder(authorized.getConsentId(), pending.getConsentId());
     }
 
@@ -421,8 +422,8 @@ class ConsentDurabilityPostgresIntegrationTest {
         }
 
         assertThat(consentExpiry.expireDueConsents(50)).as("the skipped row on the next sweep").isEqualTo(1);
-        assertThat(jdbc.queryForObject("select count(*) from " + SCHEMA + "outbox_event where topic = "
-                + "'evt.of.consent.expired.v1'", Long.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("select count(*) from " + SCHEMA + "outbox_event where event_type = "
+                + "'OpenFinance.Consent.Expired.v1'", Long.class)).isEqualTo(2);
     }
 
     @Test
@@ -499,8 +500,15 @@ class ConsentDurabilityPostgresIntegrationTest {
         assertThatThrownBy(() -> jdbc.update("insert into " + SCHEMA + "outbox_event (event_id, aggregate_type, aggregate_id, "
                         + "aggregate_version, event_type, topic, payload, correlation_id, occurred_at, status, parked_at) "
                         + "values (gen_random_uuid(), 'Consent', 'CONSENT-X', 0, 'OpenFinance.Consent.Created.v1', "
-                        + "'evt.of.consent.created.v1', '{}'::jsonb, 'NO-REASON', now(), 'PARKED', now())"))
+                        + "'evt.of.consent.v1', '{}'::jsonb, 'NO-REASON', now(), 'PARKED', now())"))
                 .hasMessageContaining("ck_outbox_parked_reason");
+    }
+
+    @Test
+    void anUnpublishedRowGoesOnlyToTheConsentAggregateTopic() {
+        assertThatThrownBy(() -> insertOutbox("PER-EVENT-TOPIC", "CONSENT-OLD-TOPIC", "PENDING", null,
+                "evt.of.consent.created.v1")).hasMessageContaining("ck_outbox_aggregate_topic");
+        insertOutbox("AGGREGATE-TOPIC", "CONSENT-NEW-TOPIC", "PENDING", null, "evt.of.consent.v1");
     }
 
     @Test
@@ -518,11 +526,15 @@ class ConsentDurabilityPostgresIntegrationTest {
     }
 
     private void insertOutbox(String marker, String consentId, String status, Instant parkedAt) {
+        insertOutbox(marker, consentId, status, parkedAt, "evt.of.consent.v1");
+    }
+
+    private void insertOutbox(String marker, String consentId, String status, Instant parkedAt, String topic) {
         jdbc.update("insert into " + SCHEMA + "outbox_event (event_id, aggregate_type, aggregate_id, aggregate_version, "
                         + "event_type, topic, payload, correlation_id, occurred_at, status, parked_at, parked_reason) "
                         + "values (gen_random_uuid(), 'Consent', ?, 0, 'OpenFinance.Consent.Created.v1', "
-                        + "'evt.of.consent.created.v1', '{}'::jsonb, ?, now(), ?, ?, ?)",
-                consentId, marker, status,
+                        + "?, '{}'::jsonb, ?, now(), ?, ?, ?)",
+                consentId, topic, marker, status,
                 parkedAt == null ? null : java.sql.Timestamp.from(parkedAt),
                 parkedAt == null ? null : "test fixture");
     }

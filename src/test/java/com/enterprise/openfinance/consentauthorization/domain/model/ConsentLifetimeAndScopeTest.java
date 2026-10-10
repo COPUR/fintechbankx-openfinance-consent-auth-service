@@ -13,7 +13,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * A consent lives at most 90 days, the retention of the evt.of.consent.* topics,
+ * A consent lives at most 90 days, the retention of the evt.of.consent.v1 topic,
  * so a consumer that replays a topic from the earliest offset sees every consent
  * that can still be active. Scopes follow the data services' required scopes.
  */

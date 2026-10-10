@@ -66,9 +66,10 @@ class ConsentPersistenceH2IntegrationTest {
         List<OutboxEventJpaEntity> rows = outbox.findAll().stream()
                 .filter(row -> row.getAggregateId().equals(created.getConsentId()))
                 .toList();
-        assertThat(rows).extracting(row -> row.getTopic() + "@" + row.getAggregateVersion())
-                .containsExactlyInAnyOrder("evt.of.consent.created.v1@0", "evt.of.consent.authorized.v1@1",
-                        "evt.of.consent.revoked.v1@2");
+        assertThat(rows).extracting(row -> row.getTopic() + ":" + row.getEventType() + "@" + row.getAggregateVersion())
+                .containsExactlyInAnyOrder("evt.of.consent.v1:OpenFinance.Consent.Created.v1@0",
+                        "evt.of.consent.v1:OpenFinance.Consent.Authorized.v1@1",
+                        "evt.of.consent.v1:OpenFinance.Consent.Revoked.v1@2");
         assertThat(rows).allSatisfy(row -> assertThat(row.getPayload()).contains("\"producer\":\"svc-of-consent-authorization\""));
         assertThat(outbox.countByPublishedAtIsNull()).isGreaterThanOrEqualTo(3);
     }

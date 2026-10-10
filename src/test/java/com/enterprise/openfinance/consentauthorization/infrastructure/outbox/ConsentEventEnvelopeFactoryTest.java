@@ -30,7 +30,7 @@ class ConsentEventEnvelopeFactoryTest {
         OutboxEventJpaEntity row = factory.toOutboxRow(event, "corr-42", "cause-1");
         JsonNode envelope = json.readTree(row.getPayload());
 
-        assertThat(row.getTopic()).isEqualTo("evt.of.consent.revoked.v1");
+        assertThat(row.getTopic()).isEqualTo("evt.of.consent.v1");
         assertThat(row.getEventType()).isEqualTo("OpenFinance.Consent.Revoked.v1");
         assertThat(row.getAggregateId()).isEqualTo("CONSENT-42");
         assertThat(row.getAggregateVersion()).isEqualTo(2L);
@@ -51,10 +51,12 @@ class ConsentEventEnvelopeFactoryTest {
     }
 
     @Test
-    void shouldMapEveryLifecycleTypeToItsTopicAndEventType() {
-        assertThat(ConsentEventEnvelopeFactory.topic(ConsentEventType.CREATED)).isEqualTo("evt.of.consent.created.v1");
-        assertThat(ConsentEventEnvelopeFactory.topic(ConsentEventType.AUTHORIZED)).isEqualTo("evt.of.consent.authorized.v1");
-        assertThat(ConsentEventEnvelopeFactory.topic(ConsentEventType.EXPIRED)).isEqualTo("evt.of.consent.expired.v1");
+    void shouldPutEveryLifecycleTypeOnTheConsentAggregateTopicNamedByItsEventType() {
+        for (ConsentEventType type : ConsentEventType.values()) {
+            assertThat(ConsentEventEnvelopeFactory.topic(type)).as(type.name()).isEqualTo("evt.of.consent.v1");
+        }
+        assertThat(ConsentEventEnvelopeFactory.eventType(ConsentEventType.CREATED)).isEqualTo("OpenFinance.Consent.Created.v1");
+        assertThat(ConsentEventEnvelopeFactory.eventType(ConsentEventType.REVOKED)).isEqualTo("OpenFinance.Consent.Revoked.v1");
         assertThat(ConsentEventEnvelopeFactory.eventType(ConsentEventType.AUTHORIZED)).isEqualTo("OpenFinance.Consent.Authorized.v1");
         assertThat(ConsentEventEnvelopeFactory.eventType(ConsentEventType.EXPIRED)).isEqualTo("OpenFinance.Consent.Expired.v1");
     }

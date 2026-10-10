@@ -101,7 +101,7 @@ class RuntimeRolePostgresIntegrationTest {
             sql.execute("INSERT INTO consent_accounts (consent_id, account_id) VALUES ('CONSENT-RT', 'ACC-1')");
             sql.execute("INSERT INTO outbox_event (event_id, aggregate_type, aggregate_id, aggregate_version, event_type, "
                     + "topic, payload, correlation_id, occurred_at) VALUES (gen_random_uuid(), 'Consent', 'CONSENT-RT', 0, "
-                    + "'OpenFinance.Consent.Created.v1', 'evt.of.consent.created.v1', '{}'::jsonb, 'corr', now())");
+                    + "'OpenFinance.Consent.Created.v1', 'evt.of.consent.v1', '{}'::jsonb, 'corr', now())");
             sql.execute("UPDATE outbox_event SET status = 'PARKED', parked_at = now(), parked_reason = 'runtime role check' WHERE aggregate_id = 'CONSENT-RT'");
             sql.execute("DELETE FROM dpop_proof_jti");
 

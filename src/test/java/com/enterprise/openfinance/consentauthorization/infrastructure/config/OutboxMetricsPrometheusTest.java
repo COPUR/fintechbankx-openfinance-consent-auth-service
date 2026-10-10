@@ -53,7 +53,7 @@ class OutboxMetricsPrometheusTest {
                 Duration.ofDays(7), OutboxRelay.RetryPolicy.DEFAULT, registry);
         when(outbox.tryRelayLock(anyLong())).thenReturn(true);
         when(outbox.findRelayableBatch(50)).thenReturn(List.of(new OutboxEventJpaEntity(UUID.randomUUID(), "Consent",
-                "CONSENT-1", 0L, "OpenFinance.Consent.Created.v1", "evt.of.consent.created.v1", "{}", "corr-1", NOW)));
+                "CONSENT-1", 0L, "OpenFinance.Consent.Created.v1", "evt.of.consent.v1", "{}", "corr-1", NOW)));
         when(kafka.send(any(ProducerRecord.class)))
                 .thenReturn(CompletableFuture.failedFuture(new RecordTooLargeException("1.2 MB")));
 

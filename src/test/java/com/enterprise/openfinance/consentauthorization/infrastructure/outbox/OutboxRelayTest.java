@@ -84,13 +84,13 @@ class OutboxRelayTest {
         assertThat(OutboxRelay.isPayloadError(new RecordTooLargeException("big"))).isTrue();
         assertThat(OutboxRelay.isPayloadError(new SerializationException("bad"))).isTrue();
         assertThat(OutboxRelay.isPayloadError(new InvalidTopicException("bad name"))).isTrue();
-        assertThat(OutboxRelay.isPayloadError(new TopicAuthorizationException("evt.of.consent.created.v1"))).isFalse();
+        assertThat(OutboxRelay.isPayloadError(new TopicAuthorizationException("evt.of.consent.v1"))).isFalse();
         assertThat(OutboxRelay.isPayloadError(new SaslAuthenticationException("expired"))).isFalse();
         assertThat(OutboxRelay.isPayloadError(new ClusterAuthorizationException("denied"))).isFalse();
         assertThat(OutboxRelay.isPayloadError(new org.apache.kafka.common.errors.TimeoutException("no broker"))).isFalse();
         assertThat(OutboxRelay.isPayloadError(new NetworkException("down"))).isFalse();
         assertThat(OutboxRelay.isPayloadError(
-            new org.apache.kafka.common.errors.UnknownTopicOrPartitionException("evt.of.consent.created.v1"))).isFalse();
+            new org.apache.kafka.common.errors.UnknownTopicOrPartitionException("evt.of.consent.v1"))).isFalse();
         assertThat(OutboxRelay.isPayloadError(new IllegalStateException("unknown"))).isFalse();
     }
 
@@ -101,7 +101,7 @@ class OutboxRelayTest {
         when(outbox.tryRelayLock(anyLong())).thenReturn(true);
         when(outbox.findRelayableBatch(50)).thenReturn(List.of(a, b));
         when(kafka.send(any(ProducerRecord.class)))
-            .thenReturn(CompletableFuture.failedFuture(new TopicAuthorizationException("evt.of.consent.created.v1")));
+            .thenReturn(CompletableFuture.failedFuture(new TopicAuthorizationException("evt.of.consent.v1")));
 
         assertThat(relay.relayOnce()).isZero();
 
@@ -126,7 +126,7 @@ class OutboxRelayTest {
         OutboxEventJpaEntity b = row("CONSENT-B");
         Exception cause = error.equals("TimeoutException")
             ? new org.apache.kafka.common.errors.TimeoutException("Expiring 1 record(s)")
-            : new org.apache.kafka.common.errors.UnknownTopicOrPartitionException("evt.of.consent.created.v1");
+            : new org.apache.kafka.common.errors.UnknownTopicOrPartitionException("evt.of.consent.v1");
         when(outbox.tryRelayLock(anyLong())).thenReturn(true);
         when(outbox.findRelayableBatch(anyInt())).thenReturn(List.of(a, b));
         when(kafka.send(any(ProducerRecord.class))).thenReturn(CompletableFuture.failedFuture(cause));
@@ -325,7 +325,7 @@ class OutboxRelayTest {
 
         ProducerRecord<String, String> record = OutboxRelay.toRecord(row);
 
-        assertThat(record.topic()).isEqualTo("evt.of.consent.created.v1");
+        assertThat(record.topic()).isEqualTo("evt.of.consent.v1");
         assertThat(record.key()).isEqualTo("CONSENT-9");
         assertThat(record.value()).isEqualTo("{}");
         assertThat(header(record, "eventType")).isEqualTo("OpenFinance.Consent.Created.v1");
@@ -337,7 +337,7 @@ class OutboxRelayTest {
     void recordCarriesTraceparentAndOmitsTheFapiHeaderForBackfilledRows() {
         OutboxEventJpaEntity traced = row("CONSENT-7").withTraceparent("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01");
         OutboxEventJpaEntity backfilled = new OutboxEventJpaEntity(UUID.randomUUID(), "Consent", "CONSENT-8", 3L,
-            "OpenFinance.Consent.Authorized.v1", "evt.of.consent.authorized.v1", "{}", "backfill:elms-consent", NOW);
+            "OpenFinance.Consent.Authorized.v1", "evt.of.consent.v1", "{}", "backfill:elms-consent", NOW);
 
         assertThat(header(OutboxRelay.toRecord(traced), "traceparent"))
             .isEqualTo("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01");
@@ -345,6 +345,34 @@ class OutboxRelayTest {
         assertThat(record.headers().lastHeader("x-fapi-interaction-id")).isNull();
         assertThat(record.headers().lastHeader("traceparent")).isNull();
         assertThat(header(record, "correlationId")).isEqualTo("backfill:elms-consent");
+    }
+
+    @Test
+    void everyConsentEventGoesToTheAggregateTopicKeyedByConsentIdWithTheRequiredTextHeaders() throws Exception {
+        ConsentEventEnvelopeFactory factory = new ConsentEventEnvelopeFactory(new com.fasterxml.jackson.databind.ObjectMapper());
+        com.enterprise.openfinance.consentauthorization.domain.model.Consent consent =
+            com.enterprise.openfinance.consentauthorization.domain.model.Consent.restore("CONSENT-AGG", "CUST-AGG", "TPP-AGG",
+                java.util.Set.of("ReadAccounts"), java.util.Set.of(), java.util.Set.of(), "PFM", NOW, NOW.plusSeconds(3_600),
+                com.enterprise.openfinance.consentauthorization.domain.model.ConsentStatus.PENDING, null, null, null, 0L);
+        java.util.Set<String> eventTypes = new java.util.HashSet<>();
+        for (com.enterprise.openfinance.consentauthorization.domain.event.ConsentEventType type
+                : com.enterprise.openfinance.consentauthorization.domain.event.ConsentEventType.values()) {
+            OutboxEventJpaEntity stored = factory.toOutboxRow(
+                com.enterprise.openfinance.consentauthorization.domain.event.ConsentLifecycleEvent.from(consent, type, NOW),
+                "corr-agg", "cause-agg");
+
+            ProducerRecord<String, String> record = OutboxRelay.toRecord(stored);
+
+            com.fasterxml.jackson.databind.JsonNode envelope = new com.fasterxml.jackson.databind.ObjectMapper().readTree(record.value());
+            assertThat(record.topic()).as(type.name()).isEqualTo("evt.of.consent.v1");
+            assertThat(record.key()).isEqualTo("CONSENT-AGG").isEqualTo(envelope.path("aggregateId").asText());
+            assertThat(header(record, "eventType")).isEqualTo(envelope.path("eventType").asText());
+            assertThat(header(record, "eventId")).isEqualTo(envelope.path("eventId").asText());
+            assertThat(header(record, "correlationId")).isEqualTo(envelope.path("correlationId").asText()).isEqualTo("corr-agg");
+            eventTypes.add(header(record, "eventType"));
+        }
+        assertThat(eventTypes).containsExactlyInAnyOrder("OpenFinance.Consent.Created.v1",
+            "OpenFinance.Consent.Authorized.v1", "OpenFinance.Consent.Revoked.v1", "OpenFinance.Consent.Expired.v1");
     }
 
     @Test
@@ -360,7 +388,7 @@ class OutboxRelayTest {
 
     private static OutboxEventJpaEntity row(String aggregateId) {
         return new OutboxEventJpaEntity(UUID.randomUUID(), "Consent", aggregateId, 0L,
-            "OpenFinance.Consent.Created.v1", "evt.of.consent.created.v1", "{}", "corr-9", NOW);
+            "OpenFinance.Consent.Created.v1", "evt.of.consent.v1", "{}", "corr-9", NOW);
     }
 
     private static TransactionTemplate inlineTransactions() {
