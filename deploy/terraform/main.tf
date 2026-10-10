@@ -1,7 +1,7 @@
 # AWS resources owned by svc-of-consent-authorization: its own Aurora
 # PostgreSQL cluster (db_of_consent_authorization_<env>, schema
 # sc_of_consent_authorization), encryption key, credential containers and the
-# IRSA role its pods use (database credential, MSK write to evt.of.consent.*).
+# IRSA role its pods use (database credential, MSK write to evt.of.consent.v1).
 # Shared platform pieces (log group, SSM parameters, runtime secret) come from
 # the platform microservice-base module.
 
@@ -238,7 +238,8 @@ data "aws_iam_policy_document" "workload" {
   }
 }
 
-# Kafka: producer only, to its own namespace evt.of.consent.* (the outbox relay).
+# Kafka: producer only, to its own aggregate topic evt.of.consent.v1 (the outbox
+# relay; one topic per aggregate, ADR-019).
 # Inline and topic-scoped because the platform msk-client-access module is not
 # released yet; switch to that module once it is on main.
 data "aws_iam_policy_document" "kafka_producer" {
@@ -253,12 +254,12 @@ data "aws_iam_policy_document" "kafka_producer" {
   }
 
   statement {
-    sid = "ProduceOwnConsentTopics"
+    sid = "ProduceOwnConsentTopic"
     actions = [
       "kafka-cluster:WriteData",
       "kafka-cluster:DescribeTopic",
     ]
-    resources = ["${local.msk_topic_arn_prefix}/evt.of.consent.*"]
+    resources = ["${local.msk_topic_arn_prefix}/evt.of.consent.v1"]
   }
 }
 

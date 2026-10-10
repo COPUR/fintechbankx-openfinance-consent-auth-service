@@ -184,9 +184,9 @@ initial_state_checks() {
     "SELECT string_agg(jti, ',' ORDER BY jti) FROM internal_token_sessions" "jti-active"
   check "secret metadata copied" \
     "SELECT secret_key || ':' || version_number FROM internal_system_secrets" "partner-api:1"
-  check "one current-state event per consent, topic by status" \
-    "SELECT string_agg(aggregate_id || '>' || topic, ',' ORDER BY aggregate_id) FROM outbox_event" \
-    "CONS-AUTHORIZED>evt.of.consent.authorized.v1,CONS-EXPIRED>evt.of.consent.expired.v1,CONS-PENDING>evt.of.consent.created.v1,CONS-REVOKED>evt.of.consent.revoked.v1"
+  check "one current-state event per consent on the aggregate topic, event type by status" \
+    "SELECT string_agg(aggregate_id || '>' || topic || ':' || event_type, ',' ORDER BY aggregate_id) FROM outbox_event" \
+    "CONS-AUTHORIZED>evt.of.consent.v1:OpenFinance.Consent.Authorized.v1,CONS-EXPIRED>evt.of.consent.v1:OpenFinance.Consent.Expired.v1,CONS-PENDING>evt.of.consent.v1:OpenFinance.Consent.Created.v1,CONS-REVOKED>evt.of.consent.v1:OpenFinance.Consent.Revoked.v1"
 }
 
 backfill 1 || fail "backfill run 1 exited non-zero"
@@ -237,8 +237,8 @@ backfill 3 || fail "backfill run 3 exited non-zero"
 check "changed consent merged" \
   "SELECT status || ':' || version || ':' || (authorized_at IS NOT NULL) FROM consents WHERE consent_id = 'CONS-PENDING'" "AUTHORIZED:1:true"
 check "new status gets exactly one new event at the new version, with the binding" \
-  "SELECT topic || ':' || aggregate_version || ':' || (payload->'data'->'accountIds')::text FROM outbox_event WHERE event_id = md5('elms-consent-backfill:CONS-PENDING:AUTHORIZED')::uuid" \
-  'evt.of.consent.authorized.v1:1:["ACC-100-1"]'
+  "SELECT topic || ':' || event_type || ':' || aggregate_version || ':' || (payload->'data'->'accountIds')::text FROM outbox_event WHERE event_id = md5('elms-consent-backfill:CONS-PENDING:AUTHORIZED')::uuid" \
+  'evt.of.consent.v1:OpenFinance.Consent.Authorized.v1:1:["ACC-100-1"]'
 check "earlier event kept, total grows by one" "SELECT count(*) FROM outbox_event" "5"
 check "code consumed in the monolith is consumed here" \
   "SELECT consumed::text FROM authorization_code_grants WHERE code = 'code-to-consume'" "true"

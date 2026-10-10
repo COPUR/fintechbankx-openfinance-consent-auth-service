@@ -11,15 +11,17 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Maps a consent fact to the public envelope of api/asyncapi/svc-of-consent-authorization.yaml:
- * topic evt.of.consent.&lt;event&gt;.v1, eventType OpenFinance.Consent.&lt;Event&gt;.v1,
- * key = consentId. Ids and facts only; the revocation reason text is never published.
+ * Maps a consent fact to the public envelope of api/asyncapi/svc-of-consent-authorization.yaml.
+ * One topic per aggregate (ADR-019): every consent event goes to evt.of.consent.v1, keyed by
+ * consentId, and is named by its eventType OpenFinance.Consent.&lt;Event&gt;.v1 (envelope and
+ * record header). Ids and facts only; the revocation reason text is never published.
  */
 public class ConsentEventEnvelopeFactory {
 
     public static final String PRODUCER = "svc-of-consent-authorization";
     public static final String AGGREGATE_TYPE = "Consent";
-    public static final String TOPIC_PREFIX = "evt.of.consent.";
+    /** The consent aggregate topic; 6 partitions, 90-day retention (platform topic catalog). */
+    public static final String TOPIC = "evt.of.consent.v1";
 
     private final ObjectMapper objectMapper;
 
@@ -51,8 +53,9 @@ public class ConsentEventEnvelopeFactory {
                 event.occurredAt());
     }
 
+    /** Every event type of the consent aggregate shares its topic; the eventType names the event. */
     public static String topic(ConsentEventType type) {
-        return TOPIC_PREFIX + type.name().toLowerCase(Locale.ROOT) + ".v1";
+        return TOPIC;
     }
 
     public static String eventType(ConsentEventType type) {

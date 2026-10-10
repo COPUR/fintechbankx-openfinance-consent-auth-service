@@ -187,7 +187,7 @@ SELECT m.event_id,
        m.consent_id,
        m.version,
        'OpenFinance.Consent.' || initcap(m.fact) || '.v1',
-       'evt.of.consent.' || m.fact || '.v1',
+       'evt.of.consent.v1',
        jsonb_build_object(
            'eventId',          m.event_id::text,
            'eventType',        'OpenFinance.Consent.' || initcap(m.fact) || '.v1',

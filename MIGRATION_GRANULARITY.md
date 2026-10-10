@@ -16,7 +16,7 @@
 
 ## Notes
 
-- 2026-10-08: seed turned into a deployable service. It owns `sc_of_consent_authorization` with its own Flyway migrations and publishes `evt.of.consent.*.v1` through a transactional outbox; the monolith's `consent_authorization` rows move with `db/backfill/run-backfill.sh` (see `docs/migration/RUNBOOK-EXTRACT-of-consent_authorization.md`). `infrastructure/` and `infra/terraform/` were replaced by `Dockerfile`, `deploy/helm` and `deploy/terraform`.
+- 2026-10-08: seed turned into a deployable service. It owns `sc_of_consent_authorization` with its own Flyway migrations and publishes to `evt.of.consent.v1` (one topic per aggregate, ADR-019; per-event topics until 2026-10-10) through a transactional outbox; the monolith's `consent_authorization` rows move with `db/backfill/run-backfill.sh` (see `docs/migration/RUNBOOK-EXTRACT-of-consent_authorization.md`). `infrastructure/` and `infra/terraform/` were replaced by `Dockerfile`, `deploy/helm` and `deploy/terraform`.
 
 - This is an extraction seed for bounded-context split migration.
 - Follow-up refactoring may be needed to remove residual cross-context coupling.

@@ -15,7 +15,7 @@ replicaCount: 3
 
 serviceAccount:
   name: consent-authorization-service
-  # IAM role from deploy/terraform output workload_role_arn (IRSA: MSK write to evt.of.consent.*).
+  # IAM role from deploy/terraform output workload_role_arn (IRSA: MSK write to evt.of.consent.v1).
   roleArn: ""
 
 service:

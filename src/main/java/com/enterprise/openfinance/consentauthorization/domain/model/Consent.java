@@ -25,13 +25,13 @@ import java.util.regex.Pattern;
  * <strong>no account access</strong>, never "all accounts".
  *
  * <p>Lifetime: a consent lasts at most {@link #MAX_VALIDITY} (90 days), which is
- * also the retention of the evt.of.consent.* topics, so a consumer rebuilding
+ * also the retention of the evt.of.consent.v1 topic, so a consumer rebuilding
  * from the earliest offset sees every consent that can still be active. Raising
  * the maximum requires raising the topic retention with it.
  */
 public final class Consent {
 
-    /** Longest consent lifetime; equals the evt.of.consent.* topic retention. */
+    /** Longest consent lifetime; equals the evt.of.consent.v1 topic retention. */
     public static final Duration MAX_VALIDITY = Duration.ofDays(90);
     static final int MAX_ACCOUNTS = 100;
     static final int MAX_ACCOUNT_ID_LENGTH = 64;

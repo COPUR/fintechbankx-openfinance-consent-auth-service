@@ -12,7 +12,7 @@ Status: **Proposed**.
 | Capability | `consent_authorization` |
 | Slice | Consent lifecycle (create, authorize, revoke, expire); PKCE authorization code and token exchange; internal JWT lifecycle; system-secret metadata |
 | Owned data | `db_of_consent_authorization_<env>`, schema `sc_of_consent_authorization`, tables `consents`, `consent_scopes`, `consent_accounts`, `consent_requested_accounts`, `authorization_code_grants`, `internal_token_sessions`, `internal_system_secrets`, `outbox_event`, `dpop_proof_jti` |
-| Events | `evt.of.consent.{created,authorized,revoked,expired}.v1` (`api/asyncapi/svc-of-consent-authorization.yaml`) |
+| Events | Topic `evt.of.consent.v1`, one topic for the consent aggregate (ADR-019): record key `consentId`; UTF-8 headers `eventType` (`OpenFinance.Consent.{Created,Authorized,Revoked,Expired}.v1`), `eventId` and `correlationId`, plus `traceparent` and `x-fapi-interaction-id` when present (`api/asyncapi/svc-of-consent-authorization.yaml`) |
 | Callers | TPPs on `/open-finance/v1` (DPoP): only their own consents, never authorize. First-party channels on `/api/v1` (Bearer with `customer_id`): the customer authorizes and selects accounts. Allow-listed payment services: `GET /api/v1/consents/{consentId}` only |
 
 ## 1. Data ownership split
@@ -101,7 +101,7 @@ Instead of `MONGO_URI` you can pass `BACKFILL_BINDINGS_CSV` with a file that `ex
 
 Preconditions:
 
-- The four topics exist with 6 partitions, RF 3, `cleanup.policy=delete` and 90-day retention.
+- The topic `evt.of.consent.v1` exists with 6 partitions, RF 3, `cleanup.policy=delete` and 90-day retention. The per-event topics `evt.of.consent.{created,authorized,revoked,expired}.v1` are no longer used (ADR-019 section 8); nothing was ever published to them.
 - The Keycloak client exists.
 - The consumer groups `cg.<service>.consent-projection.v1` of `svc-of-personal-financial-data`, `svc-of-business-financial-data` and `svc-of-banking-metadata` are deployed, ready to read from the earliest offset.
 - Before step 6: the gateway routes to this service exist and the mesh admits them. Source of truth is the mesh contract in `fintechbankx-platform-mesh-security-service-mesh` PR #11, head `294256a`, `contracts/mesh-contract.yaml`: lines 138-142 (workload `consent-authorization-service`, `apiPrefix: [/open-finance/v1/consents, /oauth2, /api/v1/consents]`) and lines 491-525 (ingress-gateway edges: any method on `/open-finance/v1/consents` and `/open-finance/v1/consents/*`, `GET /oauth2/authorize`, `POST /oauth2/token`, `POST /api/v1/consents/{*}/authorize`, `PATCH /api/v1/consents/{*}/revoke`, `GET /api/v1/consents`). Step 6 does not start until that PR (or its successor with the same edges) is merged and applied. Verify with the route checks below against the staging gateway before the production cutover, and against the production gateway as the first action of step 6.
@@ -112,7 +112,7 @@ Preconditions:
 | 2 | Run section 2 step 4, then backfill and reconcile until no `fail` remains. Repeat as often as needed | None needed; the monolith is still authoritative |
 | 3 | **Write freeze**: the monolith's consent write paths (create, authorize, revoke, `/oauth2/**`) and its expiry job are paused. Reads continue | Lift the freeze |
 | 4 | Run the final backfill. `reconcile.sh` must report no `fail` | Lift the freeze |
-| 5 | Enable the relay (`OUTBOX_RELAY_ENABLED=true` with the MSK CIDRs in `networkPolicy.dataSubnetCidrs`). Wait until `outbox.pending.events` is 0 and consumer lag is 0. The data services now project from `evt.of.consent.*.v1`; the events equal the monolith state | Relay off; events stay in `outbox_event`. Consumers ignore versions they already hold |
+| 5 | Enable the relay (`OUTBOX_RELAY_ENABLED=true` with the MSK CIDRs in `networkPolicy.dataSubnetCidrs`). Wait until `outbox.pending.events` is 0 and consumer lag is 0. The data services now project from `evt.of.consent.v1`, reading the `eventType` header and skipping types they do not handle; the events equal the monolith state | Relay off; events stay in `outbox_event`. Consumers ignore versions they already hold |
 | 6 | Flip the gateway flag: `/open-finance/v1/consents/**` and `/oauth2/**` go to this service, and first-party channels switch to `/api/v1/consents`. Run the gateway route checks below at once; any `FAIL` means the first rollback case of this row. The monolith stays frozen for consent writes | **Before any write in the service**: flag off, lift the freeze. **After writes in the service**, flipping back would lose them, because there is no reverse sync. Fix forward, or freeze the service's writes and copy its changed consents back by hand (open item) |
 | 7 | Retire: after the latest `expires_at` of every consent the monolith created (at most 90 days for new ones), drop the monolith schema. Run `04_drop_stage.sql`, then drop `consent_backfill` and its secret | Restore from snapshot |
 
@@ -161,13 +161,13 @@ Any `FAIL` stops step 6: turn the flag off and lift the freeze (no write has rea
 
 ## 5. Topic retention and consent lifetime
 
-Every topic keeps 90 days with `cleanup.policy=delete`, and the service refuses a consent whose `expiresAt` is more than 90 days after creation. A consumer that replays from the earliest offset therefore sees the latest event of every consent still in force.
+`evt.of.consent.v1` keeps 90 days with `cleanup.policy=delete`, and the service refuses a consent whose `expiresAt` is more than 90 days after creation. A consumer that replays from the earliest offset therefore sees the latest event of every consent still in force.
 
-Monolith consents may live longer. Reconciliation lists them as `info|active-beyond-topic-retention|<id> expires <date>`. Before step 5, ask the platform to raise `retention.ms` on the four topics to cover the latest listed date. Return it to `7776000000` after that date.
+Monolith consents may live longer. Reconciliation lists them as `info|active-beyond-topic-retention|<id> expires <date>`. Before step 5, ask the platform to raise `retention.ms` on `evt.of.consent.v1` to cover the latest listed date. Return it to `7776000000` after that date.
 
 ### Consent expiry sweep
 
-Each replica runs the expiry sweep every `OPENFINANCE_CONSENT_EXPIRY_SWEEP_INTERVAL` (default `PT1M`, first run one minute after start). It takes due PENDING and AUTHORIZED consents in pages of 100 (`FOR UPDATE SKIP LOCKED`, one transaction per page, at most 50 pages per run), sets them EXPIRED and writes one `evt.of.consent.expired.v1` row per consent with the state change. With the relay off (steps 1 to 4) those events wait in the outbox like any other. After the step 4 backfill, consents the monolith left past their expiry are expired by the first sweep; that is expected. Switch it off only for an incident (`OPENFINANCE_CONSENT_EXPIRY_SWEEP_ENABLED=false`): reads still expire a consent on the spot, but consumers then learn of an expiry only when somebody reads the consent. A failing page is logged (`Consent expiry sweep stopped`) and retried on the next run.
+Each replica runs the expiry sweep every `OPENFINANCE_CONSENT_EXPIRY_SWEEP_INTERVAL` (default `PT1M`, first run one minute after start). It takes due PENDING and AUTHORIZED consents in pages of 100 (`FOR UPDATE SKIP LOCKED`, one transaction per page, at most 50 pages per run), sets them EXPIRED and writes one `OpenFinance.Consent.Expired.v1` row (topic `evt.of.consent.v1`) per consent with the state change. With the relay off (steps 1 to 4) those events wait in the outbox like any other. After the step 4 backfill, consents the monolith left past their expiry are expired by the first sweep; that is expected. Switch it off only for an incident (`OPENFINANCE_CONSENT_EXPIRY_SWEEP_ENABLED=false`): reads still expire a consent on the spot, but consumers then learn of an expiry only when somebody reads the consent. A failing page is logged (`Consent expiry sweep stopped`) and retried on the next run.
 
 ## 6. Outbox operations (ADR-021 decision 4)
 
@@ -219,7 +219,7 @@ namespace="open-finance"
 
 - [x] Service builds and tests standalone, including PostgreSQL integration tests
 - [x] Own schema; Flyway as the owner; runtime role with DML only; Hibernate validates at startup
-- [x] Events through a transactional outbox to `evt.of.consent.*.v1`
+- [x] Events through a transactional outbox to `evt.of.consent.v1`, keyed by `consentId`, `eventType` header
 - [x] Backfill with Mongo bindings, safe merges and idempotent reconciliation, rehearsed in CI
 - [x] Image, Helm chart and Terraform checked in CI (`Deployability`)
 - [ ] Gateway route, flag and monolith write freeze (platform gateway configuration)
