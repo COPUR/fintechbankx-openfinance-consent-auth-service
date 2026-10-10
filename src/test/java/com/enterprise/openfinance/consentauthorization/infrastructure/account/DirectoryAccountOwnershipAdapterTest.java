@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -83,6 +84,18 @@ class DirectoryAccountOwnershipAdapterTest {
         delayMillis = 1500;
 
         assertThatThrownBy(() -> adapter(Duration.ofMillis(200)).isOwnedBy("CUST-1", "ACC-1"))
+                .isInstanceOf(AccountDirectoryUnavailableException.class)
+                .hasMessage("account directory unreachable (HttpTimeoutException)");
+    }
+
+    @Test
+    void aConnectTimeoutFailsClosed() throws Exception {
+        HttpClient connectTimingOut = mock(HttpClient.class);
+        when(connectTimingOut.send(any(), any())).thenThrow(new HttpConnectTimeoutException("HTTP connect timed out"));
+        DirectoryAccountOwnershipAdapter adapter = new DirectoryAccountOwnershipAdapter(
+                connectTimingOut, URI.create("http://directory"), Duration.ofMillis(200));
+
+        assertThatThrownBy(() -> adapter.isOwnedBy("CUST-1", "ACC-1"))
                 .isInstanceOf(AccountDirectoryUnavailableException.class)
                 .hasMessage("account directory unreachable (HttpTimeoutException)");
     }
