@@ -73,7 +73,7 @@ ci/test-change:
       main_changes="$(echo "$changed" | grep -E '^src/main/' || true)"
       test_changes="$(echo "$changed" | grep -E '^src/test/' || true)"
       if [ -n "$main_changes" ] && [ -z "$test_changes" ]; then
-        if echo ",${CI_MERGE_REQUEST_LABELS}," | grep -q ',no-behaviour-change,'; then
+        if echo ",${CI_MERGE_REQUEST_LABELS}," | grep ',no-behaviour-change,' > /dev/null; then
           echo "src/main changed without src/test changes; allowed by label no-behaviour-change."
         else
           echo "ADR-029: this merge request changes src/main but no file under src/test:"

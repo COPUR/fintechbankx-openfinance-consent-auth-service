@@ -4,7 +4,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "consent.name" . }}
-  namespace: {{ include "consent.namespace" . }}
+  namespace: {{ include "consent.namespace" . | quote }}
   labels:
     {{- include "consent.labels" . | nindent 4 }}
 spec:

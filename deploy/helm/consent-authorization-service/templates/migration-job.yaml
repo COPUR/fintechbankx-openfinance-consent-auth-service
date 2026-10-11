@@ -13,7 +13,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ include "consent.name" . }}-migrate
-  namespace: {{ include "consent.namespace" . }}
+  namespace: {{ include "consent.namespace" . | quote }}
   labels:
     {{- include "consent.migrationLabels" . | nindent 4 }}
   annotations:

@@ -49,11 +49,11 @@ chart=deploy/helm/consent-authorization-service
 db="--set config.DB_URL=jdbc:postgresql://ci:5432/db_of_consent_authorization_ci?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
 out="$(helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.tag=t $db \
   --set "networkPolicy.dataSubnetCidrs={10.20.0.0/24}")"
-if echo "$out" | grep -qE 'kind: (PeerAuthentication|DestinationRule)|excludeInboundPorts|excludeOutboundPorts'; then
+if grep -qE 'kind: (PeerAuthentication|DestinationRule)|excludeInboundPorts|excludeOutboundPorts' <<< "$out"; then
   echo "chart must not ship PeerAuthentication/DestinationRule or port exclusions with the MSK profile"
   exit 1
 fi
-sa="$(echo "$out" | sed -n 's/^ *serviceAccountName: *//p' | head -n 1 | tr -d '"')"  # quoted since the guard vendoring
+sa="$(echo "$out" | sed -n 's/^ *serviceAccountName: *//p' | sed -n 1p | tr -d '"')"  # quoted since the guard vendoring
 # cicd-templates 335a345: app pods carry component=service and every selector
 # includes it; the Flyway Job pod carries name=<service account> (the mesh grants
 # Aurora egress on it) and component=db-migration, so nothing selects it.
@@ -64,22 +64,22 @@ for t in "service.yaml|  selector:|    " "deployment.yaml|    matchLabels:|     
          "pdb.yaml|    matchLabels:|      " "networkpolicy.yaml|    matchLabels:|      "; do
   IFS='|' read -r file start ind <<< "$t"
   sel="$(helm template ci "$chart" $base --show-only "templates/$file" | block "$start" "$ind")"
-  echo "$sel" | grep -q 'app.kubernetes.io/component: service' \
+  grep -q 'app.kubernetes.io/component: service' <<< "$sel" \
     || { echo "$file selector must include app.kubernetes.io/component=service"; exit 1; }
 done
-spread="$(echo "$out" | awk '/topologySpreadConstraints:/{f=1} f&&/component:/{print; exit}')"
-echo "$spread" | grep -q 'app.kubernetes.io/component: service' \
+spread="$(awk '/topologySpreadConstraints:/{f=1} f&&/component:/{print; exit}' <<< "$out")"
+grep -q 'app.kubernetes.io/component: service' <<< "$spread" \
   || { echo "topology spread must select component=service"; exit 1; }
 job="$(helm template ci "$chart" $base --show-only templates/migration-job.yaml | awk '/^kind: Job/{j=1} j')"
 podlabels="$(echo "$job" | block "      labels:" "        ")"
-echo "$podlabels" | grep -qx '        app.kubernetes.io/component: db-migration' \
+grep -qx '        app.kubernetes.io/component: db-migration' <<< "$podlabels" \
   || { echo "migration Job pod must carry app.kubernetes.io/component=db-migration"; exit 1; }
-echo "$podlabels" | grep -qxE "        app.kubernetes.io/name: \"?$sa\"?" \
+grep -qxE "        app.kubernetes.io/name: \"?$sa\"?" <<< "$podlabels" \
   || { echo "migration Job pod must carry app.kubernetes.io/name=$sa"; exit 1; }
-if echo "$podlabels" | grep -q 'component: service'; then echo "migration Job pod must not carry component=service"; exit 1; fi
-echo "$job" | block "  labels:" "    " | grep -qx '    app.kubernetes.io/component: db-migration' \
+if grep -q 'component: service' <<< "$podlabels"; then echo "migration Job pod must not carry component=service"; exit 1; fi
+echo "$job" | block "  labels:" "    " | grep -x '    app.kubernetes.io/component: db-migration' > /dev/null \
   || { echo "migration Job must carry app.kubernetes.io/component=db-migration"; exit 1; }
-if ! echo "$out" | grep -A1 'name: METRICS_APP_TAG' | grep -q "value: \"$sa\""; then
+if ! echo "$out" | grep -A1 'name: METRICS_APP_TAG' | grep "value: \"$sa\"" > /dev/null; then
   echo "metrics common tag app must equal the service account ($sa)"
   exit 1
 fi
@@ -390,8 +390,34 @@ must_fail 'config.KAFKA_SECURITY_PROTOCOL must be SASL_SSL or SSL' --set config.
 must_fail 'must be SASL_SSL with kafka.runtime msk' --set config.KAFKA_SECURITY_PROTOCOL=SSL
 must_fail 'must be SSL with kafka.runtime strimzi' --set kafka.profile=strimzi --set config.KAFKA_SECURITY_PROTOCOL=SASL_SSL
 must_fail 'config.X_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM must be https' --set-string config.X_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM=
+# The namespace is an RFC 1123 DNS label (consent.namespace): a "---" separator or a newline
+# fails the render with the helper's message instead of closing the line and adding documents.
+printf 'namespace: "open-finance\\n---\\napiVersion: v1\\nkind: Pod\\nmetadata:\\n  name: injected\\nspec:\\n  containers: [{name: x, image: x}]"\n' > "$work/ns-separator.yaml"
+must_fail 'namespace must be an RFC 1123 DNS label' -f "$work/ns-separator.yaml"
+printf 'namespace: "open-finance\\n  annotations: {x: y}"\n' > "$work/ns-newline.yaml"
+must_fail 'namespace must be an RFC 1123 DNS label' -f "$work/ns-newline.yaml"
+must_fail 'namespace must be an RFC 1123 DNS label' --set namespace=Open_Finance
+# The documents a valid render writes are exactly the default set (count and kinds), so a
+# line a later change leaves unquoted cannot add a document (a Pod) the guard never sees.
+expect_docs() {  # <expected "Kind=count ..."> <rendered file>
+  local got
+  got="$(python3 -c '
+import collections, sys, yaml
+c = collections.Counter()
+for d in yaml.safe_load_all(open(sys.argv[1])):
+    if d is not None:
+        c[str(d.get("kind")) if isinstance(d, dict) else "<not a mapping>"] += 1
+print(" ".join(f"{k}={n}" for k, n in sorted(c.items())))' "$2")"
+  if [ "$got" != "$1" ]; then echo "rendered documents differ from the default set: got [$got], want [$1] ($2)"; failed=1; fi
+}
+default_docs="ConfigMap=1 Deployment=1 ExternalSecret=4 HorizontalPodAutoscaler=1 Job=1 NetworkPolicy=2 PodDisruptionBudget=1 Service=1 ServiceAccount=1"
+helm template ci "$chart" --set image.repository=ci/x --set image.tag=t --set environment=dev \
+  --set config.DPOP_PUBLIC_BASE_URL=https://api.ci.example --set config.DB_URL="$good" \
+  --set "networkPolicy.dataSubnetCidrs={10.20.0.0/24}" > "$work/defaults.yaml"
+expect_docs "$default_docs" "$work/defaults.yaml"
 # Must pass: quoted values with a newline stay one value; no key or container field is added.
 helm template ci "$chart" $base > "$work/baseline.yaml"
+expect_docs "$default_docs" "$work/baseline.yaml"
 cat > "$work/hostile.yaml" <<'VALUES'
 image:
   tag: "t\"\n          args: [\"--spring.config.import=file:/tmp/x.yml\"]"
@@ -399,7 +425,6 @@ config:
   OIDC_AUDIENCE: "aud\nSPRING_CONFIG_IMPORT: file:/tmp/x.yml"
 # databaseCaBundle.configMapName is pinned to rds-ca-bundle by the guard since 6b6c317: its hostile
 # form is a must_fail case in the section below.
-namespace: "open-finance\n  annotations: {x: y}"
 serviceAccount:
   name: "consent-authorization-service\n  annotations: {x: y}"
   roleArn: "arn:aws:iam::123456789012:role/x\n  x: y"
@@ -425,9 +450,10 @@ VALUES
 hostile_base="${base/--set image.tag=t/}"
 hostile_base="${hostile_base/--set networkPolicy.dataSubnetCidrs=\{10.20.0.0\/24\}/}"
 helm template ci "$chart" $hostile_base -f "$work/hostile.yaml" > "$work/hostile-out.yaml"
+expect_docs "$default_docs" "$work/hostile-out.yaml"
 python3 - "$work/baseline.yaml" "$work/hostile-out.yaml" <<'PY'
 import sys, yaml
-HOSTILE_NAMESPACE = "open-finance\n  annotations: {x: y}"
+NAMESPACE = "open-finance"  # a hostile namespace fails the render (above)
 HOSTILE_SA = "consent-authorization-service\n  annotations: {x: y}"
 HOSTILE_ROLE = "arn:aws:iam::123456789012:role/x\n  x: y"
 def load(p):
@@ -470,14 +496,14 @@ for kind in ("Service", "HorizontalPodAutoscaler", "PodDisruptionBudget", "Netwo
     assert keys, f"no {kind} rendered"
     for key in keys:
         assert shape(base[key]) == shape(bad[key]), f"{key}: a hostile value added or removed a field"
-        assert bad[key]["metadata"]["namespace"] == HOSTILE_NAMESPACE, f"{key}: namespace not kept as one value"
+        assert bad[key]["metadata"]["namespace"] == NAMESPACE, f"{key}: namespace changed"
 for key in [k for k in base if k[0] == "ServiceAccount"]:
     sa = bad[key]
     assert sa.keys() == {"apiVersion", "kind", "metadata", "automountServiceAccountToken"}, f"{key}: fields {sorted(sa)}"
     assert sa["metadata"].keys() == {"name", "namespace", "labels", "annotations"}, f"{key}: metadata {sorted(sa['metadata'])}"
     assert sa["metadata"]["labels"].keys() == base[key]["metadata"]["labels"].keys(), f"{key}: labels changed"
     assert sa["metadata"]["annotations"] == {"eks.amazonaws.com/role-arn": HOSTILE_ROLE}, f"{key}: annotations {sa['metadata']['annotations']}"
-    assert sa["metadata"]["name"] == HOSTILE_SA and sa["metadata"]["namespace"] == HOSTILE_NAMESPACE, f"{key}: name or namespace split"
+    assert sa["metadata"]["name"] == HOSTILE_SA and sa["metadata"]["namespace"] == NAMESPACE, f"{key}: name or namespace split"
 print("ServiceAccount, Service, HPA, PDB and NetworkPolicy: hostile values add no key or field")
 print("hostile values stay single quoted values: no added keys, env entries or container fields")
 PY
