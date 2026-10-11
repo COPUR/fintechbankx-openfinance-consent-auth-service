@@ -199,16 +199,23 @@ Arguments: dict "config" (.Values.config), "extraEnv" (.Values.extraEnv).
 
 {{/*
 ExternalSecret entries exactly as <template> renders them, in the shape fbx.guard reads
-(secretKey, property, remoteSecretName), plus any dataFrom: the adapter in deployment.yaml
+(secretKey, property, remoteSecretName), plus any dataFrom: the adapter (consent.guard)
 passes what the chart writes, so a secretKey or remote key added to a template is checked
 without a second list to keep in step. A document that does not parse fails the render.
-Arguments: dict "root" (.), "template" (file name under templates/). Returns YAML
+Arguments: dict "root" (.) and either "template" (file name under templates/) or "define"
+(a define of this chart that renders ExternalSecrets). Returns YAML
 {data: [...], dataFrom: [...]}.
 */}}
 {{- define "consent.renderedSecretData" -}}
 {{- $data := list -}}
 {{- $dataFrom := list -}}
-{{- range $doc := splitList "\n---" (include (print .root.Template.BasePath "/" .template) .root) -}}
+{{- $text := "" -}}
+{{- if .define -}}
+{{- $text = include .define .root -}}
+{{- else -}}
+{{- $text = include (print .root.Template.BasePath "/" .template) .root -}}
+{{- end -}}
+{{- range $doc := splitList "\n---" $text -}}
 {{- if regexMatch "(?m)^[^#\\s]" $doc -}}
 {{- $o := fromYaml $doc -}}
 {{- if hasKey $o "Error" -}}
@@ -225,4 +232,111 @@ Arguments: dict "root" (.), "template" (file name under templates/). Returns YAM
 {{- end -}}
 {{- end -}}
 {{- toYaml (dict "data" $data "dataFrom" $dataFrom) -}}
+{{- end -}}
+
+{{/*
+Adapter to the vendored platform guard (_fbx_helpers.tpl, fbx.guard; platform chart README,
+"Vendoring the guard"). deployment.yaml and migration-job.yaml call it as their first
+action, so both workloads render only after the guard has passed. It maps every value of
+this chart that feeds one of the guard's routes; a key left out is never checked:
+- config: .Values.config (ConfigMap, envFrom of the service container; DB_URL also the
+  migration Job's env).
+- extraEnv: .Values.extraEnv (refused whole by consent.refuseConfigOverrides, the chart renders
+  none) plus every env value the templates interpolate from values, so the guard refuses '$('
+  in them (Kubernetes expands $(VAR) in env[].value), and, with kafka.profile strimzi, the
+  KAFKA_TLS_CERT, KAFKA_TLS_KEY and KAFKA_TLS_CA entries the Deployment maps with
+  secretKeyRef from kafka.strimzi.tlsSecretName (the guard accepts them only that way).
+  SPRING_PROFILES_ACTIVE (aws plus the kafka-* profile, configmap.yaml) is a chart-rendered
+  literal and is not passed: the guard refuses every spring.profiles.* name it is given. The
+  startup TLS assertion needs no chart-rendered switch: it is on by default
+  (fintechbankx.tls.enforce, which the guard refuses).
+- envFrom, extraEnvFrom: no such values; mapped so that a value set there (which no template
+  renders) is refused rather than ignored.
+- javaToolOptions: the chart has no such value and renders none; a value set there is refused
+  below. JVM options can only come from config.*, where the guard checks JAVA_TOOL_OPTIONS,
+  JDK_JAVA_OPTIONS and _JAVA_OPTIONS.
+- externalSecret.data / extraData as values: the chart renders its own entries only; a value
+  set there is refused below rather than ignored.
+- databaseCa: databaseCaBundle (mountPath, key, configMapName: the values both workloads
+  mount), always mounted (enabled); the guard pins them to /etc/fintechbankx/rds-ca,
+  global-bundle.pem and rds-ca-bundle, and every JDBC URL must carry
+  sslrootcert=<mountPath>/<key>.
+- kafka.runtime: kafka.profile (msk or strimzi, the same names).
+- externalSecret: data = the entries externalsecret.yaml renders (db, oidc-client,
+  internal-auth), extraData = the migration Job's ExternalSecret (consent.migrationExternalSecret,
+  rendered whenever migration.enabled), dataFrom = any dataFrom either renders plus
+  .Values.externalSecret.dataFrom (refused).
+*/}}
+{{- define "consent.guard" -}}
+{{- $env := list
+      (dict "name" "METRICS_APP_TAG" "value" (toString .Values.serviceAccount.name))
+      (dict "name" "DATABASE_CA_BUNDLE" "value" (printf "%s/%s" .Values.databaseCaBundle.mountPath .Values.databaseCaBundle.key))
+      (dict "name" "FLYWAY_USER" "value" (toString .Values.migration.ownerRole))
+      (dict "name" "DB_RUNTIME_ROLE" "value" (toString .Values.config.DB_USERNAME)) -}}
+{{- if eq (toString .Values.kafka.profile) "strimzi" -}}
+{{- range $name, $key := dict "KAFKA_TLS_CERT" "user.crt" "KAFKA_TLS_KEY" "user.key" "KAFKA_TLS_CA" "ca.crt" -}}
+{{- $env = append $env (dict "name" $name "valueFrom" (dict "secretKeyRef" (dict "name" (toString $.Values.kafka.strimzi.tlsSecretName) "key" $key))) -}}
+{{- end -}}
+{{- end -}}
+{{- $app := fromYaml (include "consent.renderedSecretData" (dict "root" . "template" "externalsecret.yaml")) -}}
+{{- $migration := dict -}}
+{{- if .Values.migration.enabled -}}
+{{- $migration = fromYaml (include "consent.renderedSecretData" (dict "root" . "define" "consent.migrationExternalSecret")) -}}
+{{- end -}}
+{{- if .Values.javaToolOptions -}}
+{{- fail "javaToolOptions is not supported by this chart (it renders no JAVA_TOOL_OPTIONS of its own); set config.JAVA_TOOL_OPTIONS, which the guard checks" -}}
+{{- end -}}
+{{- range $k := list "data" "extraData" -}}
+{{- if index ($.Values.externalSecret | default dict) $k -}}
+{{- fail (printf "externalSecret.%s is not supported by this chart: it renders its own ExternalSecret entries (templates/externalsecret.yaml), which the guard checks" $k) -}}
+{{- end -}}
+{{- end -}}
+{{- include "fbx.guard" (dict "Values" (dict
+      "config" .Values.config
+      "extraEnv" (concat (.Values.extraEnv | default list) $env)
+      "envFrom" .Values.envFrom
+      "extraEnvFrom" .Values.extraEnvFrom
+      "javaToolOptions" ""
+      "databaseCa" (dict "enabled" true "mountPath" .Values.databaseCaBundle.mountPath "key" .Values.databaseCaBundle.key
+        "configMapName" .Values.databaseCaBundle.configMapName)
+      "kafka" (dict "runtime" .Values.kafka.profile)
+      "externalSecret" (dict "enabled" true "data" ($app.data | default list) "extraData" ($migration.data | default list)
+        "dataFrom" (concat ($app.dataFrom | default list) ($migration.dataFrom | default list) (.Values.externalSecret.dataFrom | default list))))) -}}
+{{- end -}}
+
+{{/*
+Schema-owner credential for the migration Job only (<env>/consent-authorization-service/db-migration).
+A define rather than inline in migration-job.yaml: consent.guard reads its entries, and
+migration-job.yaml calls consent.guard first, so rendering that template from the guard
+would recurse.
+*/}}
+{{- define "consent.migrationExternalSecret" -}}
+{{- $env := required "environment is required (dev, staging, prod)" .Values.environment }}
+{{- $prefix := printf "%s/%s" $env (include "consent.name" .) }}
+# Schema-owner credential for the migration Job only (<env>/consent-authorization-service/db-migration).
+# A hook, so it exists before the Job on first install; the runtime pods never mount it.
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata:
+  name: {{ include "consent.name" . }}-db-migration
+  namespace: {{ include "consent.namespace" . }}
+  labels:
+    {{- include "consent.migrationLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  refreshInterval: {{ .Values.externalSecret.refreshInterval | quote }}
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: {{ .Values.externalSecret.storeName | quote }}
+  target:
+    name: {{ include "consent.name" . }}-db-migration
+    creationPolicy: Owner
+  data:
+    - secretKey: "FLYWAY_PASSWORD"
+      remoteRef:
+        key: {{ printf "%s/db-migration" $prefix | quote }}
+        property: "password"
 {{- end -}}

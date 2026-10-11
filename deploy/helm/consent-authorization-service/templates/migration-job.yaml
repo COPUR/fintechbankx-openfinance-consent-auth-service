@@ -1,32 +1,7 @@
 {{- if .Values.migration.enabled }}
-{{- $env := required "environment is required (dev, staging, prod)" .Values.environment }}
-{{- $prefix := printf "%s/%s" $env (include "consent.name" .) }}
-# Schema-owner credential for the migration Job only (<env>/consent-authorization-service/db-migration).
-# A hook, so it exists before the Job on first install; the runtime pods never mount it.
-apiVersion: external-secrets.io/v1beta1
-kind: ExternalSecret
-metadata:
-  name: {{ include "consent.name" . }}-db-migration
-  namespace: {{ include "consent.namespace" . }}
-  labels:
-    {{- include "consent.migrationLabels" . | nindent 4 }}
-  annotations:
-    helm.sh/hook: pre-install,pre-upgrade
-    helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation
-spec:
-  refreshInterval: {{ .Values.externalSecret.refreshInterval | quote }}
-  secretStoreRef:
-    kind: ClusterSecretStore
-    name: {{ .Values.externalSecret.storeName | quote }}
-  target:
-    name: {{ include "consent.name" . }}-db-migration
-    creationPolicy: Owner
-  data:
-    - secretKey: "FLYWAY_PASSWORD"
-      remoteRef:
-        key: {{ printf "%s/db-migration" $prefix | quote }}
-        property: "password"
+{{- /* Platform guard first (consent.guard in _helpers.tpl; README "Vendoring the guard", step 2). */ -}}
+{{- include "consent.guard" . }}
+{{- include "consent.migrationExternalSecret" . }}
 ---
 # Applies the Flyway migrations as the schema owner before the new pods start
 # (DatabaseMigrationCommand). The pod runs in the mesh's namespace under its policies,
