@@ -43,7 +43,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: migrate
-          image: {{ printf "%s:%s" (required "image.repository is required" .Values.image.repository) (required "image.tag is required" .Values.image.tag) | quote }}
+          image: {{ include "consent.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
           command: ["java", "-cp", "/app/BOOT-INF/classes:/app/BOOT-INF/lib/*",
                     "com.enterprise.openfinance.consentauthorization.infrastructure.persistence.migration.DatabaseMigrationCommand"]

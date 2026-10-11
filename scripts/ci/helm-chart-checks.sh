@@ -3,9 +3,9 @@
 # Actions (deployability.yml, job deploy/helm) and GitLab (.gitlab-ci.yml, job
 # deploy/helm) so both run the same assertions. Needs helm 3.16, python3, awk and node 18+
 # (scripts/ci/verify-vendored-guard.sh).
-# IMAGE_TAG defaults to "ci". Each step runs in a subshell with bash -e, as an
-# Actions run step does.
-set -e
+# IMAGE_TAG defaults to "ci". Each step runs in a subshell with bash -e -o pipefail,
+# as an Actions run step does under the job's shell: bash.
+set -eo pipefail
 cd "$(dirname "$0")/../.."
 IMAGE_TAG="${IMAGE_TAG:-ci}"
 
@@ -41,6 +41,28 @@ helm lint "$chart" $args
 helm template ci "$chart" $args > /dev/null
 helm template ci "$chart" -f "$chart/values-dev.yaml" $args > /dev/null
 helm template ci "$chart" -f "$chart/values-dev.yaml" $args --set kafka.profile=strimzi > /dev/null
+)
+
+echo "--- Chart refuses a mutable image tag (latest) and an empty one"
+(
+# image.tag is the immutable tag the pipeline built (the git SHA), never "latest" in any case: a mutable
+# tag lets a restarted pod run another build than the one released. The chart has no default tag
+# (an empty one fails as required) and takes no digest. Each case keeps the chart's message.
+chart=deploy/helm/consent-authorization-service
+base="-f $chart/values-dev.yaml --set image.repository=ci/x --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
+base="$base --set config.DB_URL=jdbc:postgresql://ci:5432/db_of_consent_authorization_ci?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
+must_fail() {  # <expected text> <helm args...>
+  local expect="$1" out; shift
+  if out="$(helm template ci "$chart" $base "$@" 2>&1)"; then echo "chart rendered with: $*"; exit 1; fi
+  grep -qF -- "$expect" <<< "$out" || { echo "render failed for another reason than '$expect' with: $*: $out"; exit 1; }
+  echo "refused as expected: $*"
+}
+for tag in latest Latest LATEST; do
+  must_fail "image.tag \"$tag\" is refused" --set "image.tag=$tag"
+done
+must_fail 'image.tag is required' --set image.tag=
+# The immutable tag still renders.
+helm template ci "$chart" $base --set "image.tag=$IMAGE_TAG" > /dev/null
 )
 
 echo "--- Mesh rules from the platform contract"
@@ -690,4 +712,15 @@ print("no TLS switch on " + ", ".join(sorted(w for w, _ in containers)))
 PY
 done
 rm -f switch.yaml
+)
+
+echo "--- Every upstream guard case of a4f0072..6b6c317 that applies to this chart's adapter"
+(
+# The full upstream set (helm-unittest suites and validate-chart.sh must_fail cases added with the
+# vendored guard), mapped to this chart's routes; scripts/ci/guard-upstream-cases.sh says how.
+chart=deploy/helm/consent-authorization-service
+bash scripts/ci/guard-upstream-cases.sh "$chart" --strimzi kafka.profile=strimzi --database-ca -- \
+  -f "$chart/values-dev.yaml" --set image.repository=ci/x --set "image.tag=$IMAGE_TAG" \
+  --set "networkPolicy.dataSubnetCidrs={10.20.0.0/24}" \
+  --set "config.DB_URL=jdbc:postgresql://ci:5432/db_of_consent_authorization_ci?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
 )

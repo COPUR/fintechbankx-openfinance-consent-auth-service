@@ -105,6 +105,13 @@ externalSecret:
 
 # Flyway as the schema owner in a pre-install/pre-upgrade hook Job
 # (templates/migration-job.yaml); the runtime pods run with SPRING_FLYWAY_ENABLED=false.
+# Istio sidecar: the Job pod is rendered with sidecar.istio.io/inject "false" (there is no
+# migration.istioSidecar value). Turning the sidecar on needs a hook ServiceAccount first:
+# the chart's ServiceAccount is created after pre-install hooks, so today the Job runs as
+# the namespace default account without a token, and a sidecar would take that account's
+# mesh identity. Add a pre-install/pre-upgrade ServiceAccount with a hook weight below the
+# Job's ("0"), point the Job at it, and have the Job stop Envoy when Flyway exits (a hook
+# Job otherwise waits on the sidecar).
 migration:
   enabled: true
   ownerRole: consent_authorization_owner

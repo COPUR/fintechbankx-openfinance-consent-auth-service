@@ -25,13 +25,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Scan secret-like patterns
+        # Same pattern and exclusions as before, plus one scoped exemption: the released
+        # internal_system_secrets column name, as that whole word, in the files that hold the
+        # column (listed in the script). The test proves everything else is still caught.
         run: |
           set -euo pipefail
-          PATTERN='BEGIN (RSA|EC|OPENSSH|PRIVATE KEY)|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}|secret[_-]?key|password\\s*[:=]'
-          if rg -n "$PATTERN" . --glob '!**/.git/**' --glob '!**/build/**' --glob '!**/.gradle/**' --glob '!**/node_modules/**'; then
-            echo "Potential secret pattern detected"
-            exit 1
-          fi
+          bash scripts/ci/secret-pattern-scan-test.sh
+          bash scripts/ci/secret-pattern-scan.sh
 
   readme-doc-link-check:
     runs-on: ubuntu-latest
