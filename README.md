@@ -66,7 +66,7 @@ Bu repository, FinTechBankX DDD/EDA dönüşümünde **svc-of-consent-authorizat
 | What | Command / path |
 |---|---|
 | Tests and quality gates | `./gradlew check` (PostgreSQL tests run when `TEST_DB_URL`, `TEST_DB_USERNAME`, `TEST_DB_PASSWORD` are set; without them they skip on a developer machine but fail when `CI=true` or `JENKINS_URL` is set. The Jenkinsfile starts a throwaway `postgres:16-alpine`) |
-| Run locally | `SPRING_PROFILES_ACTIVE=local DB_URL=jdbc:postgresql://localhost:5432/<db> SPRING_DATASOURCE_PASSWORD=... OIDC_ISSUER_URI=... OIDC_JWK_SET_URI=... ./gradlew bootRun`. The startup TLS assertion is on by default (`fintechbankx.tls.enforce`: every JDBC URL `sslmode=verify-full` with the RDS CA bundle, Kafka `SASL_SSL` or `SSL`); only the `local` profile and the test resources switch it off, and the chart refuses both |
+| Run locally | `SPRING_PROFILES_ACTIVE=local DB_URL=jdbc:postgresql://localhost:5432/<db> SPRING_DATASOURCE_PASSWORD=<password> OIDC_ISSUER_URI=... OIDC_JWK_SET_URI=... ./gradlew bootRun`. The startup TLS assertion is on by default (`fintechbankx.tls.enforce`: every JDBC URL `sslmode=verify-full` with the RDS CA bundle, Kafka `SASL_SSL` or `SSL`); only the `local` profile and the test resources switch it off, and the chart refuses both |
 | Database migrations | `src/main/resources/db/migration` (schema `sc_of_consent_authorization`) |
 | Contracts | `api/openapi/consent-authorization-service.yaml` (TPP, DPoP), `api/openapi/consent-authorization-service-internal.yaml` (`/api/v1`, Bearer), `api/asyncapi/svc-of-consent-authorization.yaml` |
 | Container image | `docker build -t consent-authorization-service .` |

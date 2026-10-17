@@ -47,7 +47,7 @@ export PGPASSFILE="$work/pgpass"
   echo "*:*:*:$owner_role:$owner_pw"
   echo "*:*:*:$runtime_role:$runtime_pw"
   echo "*:*:*:$backfill_role:$backfill_pw"
-  echo "*:*:*:$admin_user:${PGPASSWORD:-}"
+  echo "*:*:*:$admin_user:${PGPASSWORD-}"
 } > "$PGPASSFILE"
 chmod 600 "$PGPASSFILE"
 
