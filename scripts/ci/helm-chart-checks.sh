@@ -12,11 +12,11 @@ IMAGE_TAG="${IMAGE_TAG:-ci}"
 echo "--- Vendored platform guard: whole-file sha256 pinned, no fbx.* redefinition, every workload template runs it first"
 (
 # fintechbankx-platform-delivery-iac-cicd-templates
-# charts/fintechbankx-service/templates/_helpers.tpl at 6b6c3170decb478a3af5c6c80422e0cbea1b1bb0 (6b6c317),
+# charts/fintechbankx-service/templates/_helpers.tpl at 73e18810d9731c2fe1bb9372bcb02d48624f0e29 (73e1881),
 # vendored whole and unchanged, without a header, as templates/_fbx_helpers.tpl;
 # scripts/ci/verify-vendored-guard.sh copied unchanged from the same repository and commit.
 bash scripts/ci/verify-vendored-guard.sh deploy/helm/consent-authorization-service \
-  8ba2e4a11ead019c25bf0a01e4fe4bbabb6fef0e1980e5fa828ccb9f5673f8ba
+  4f2cdfe056f5afce0297f699c8b66cb80dc42e8e311759bf4a973f8a15b28b2d
 )
 
 echo "--- Lint and render chart"
@@ -714,12 +714,13 @@ done
 rm -f switch.yaml
 )
 
-echo "--- Every upstream guard case of a4f0072..6b6c317 that applies to this chart's adapter"
+echo "--- Every upstream guard case of a4f0072..73e1881 that applies to this chart's adapter"
 (
 # The full upstream set (helm-unittest suites and validate-chart.sh must_fail cases added with the
 # vendored guard), mapped to this chart's routes; scripts/ci/guard-upstream-cases.sh says how.
 chart=deploy/helm/consent-authorization-service
-bash scripts/ci/guard-upstream-cases.sh "$chart" --strimzi kafka.profile=strimzi --database-ca -- \
+bash scripts/ci/guard-upstream-cases.sh "$chart" --strimzi kafka.profile=strimzi --database-ca \
+  --stricter 'extraEnv is refused \(|is refused: JVM options must not mention jdbc, ssl, spring, kafka' -- \
   -f "$chart/values-dev.yaml" --set image.repository=ci/x --set "image.tag=$IMAGE_TAG" \
   --set "networkPolicy.dataSubnetCidrs={10.20.0.0/24}" \
   --set "config.DB_URL=jdbc:postgresql://ci:5432/db_of_consent_authorization_ci?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
