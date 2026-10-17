@@ -69,6 +69,12 @@ for bad in ci/x:v1 registry.ci.internal:5000/x:v1 ci/x@sha256:x; do
   must_fail 'must not carry a tag or digest' --set-string "image.repository=$bad"
 done
 helm template ci "$chart" $base --set-string image.repository=registry.ci.internal:5000/x | grep -qF 'image: "registry.ci.internal:5000/x@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' || { echo "host:port/repo did not render by digest"; exit 1; }
+# image.tag only names the version labels: a label value (63 chars, alphanumeric at both ends), as the ledger chart.
+for bad in v1- _v1 v1. aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; do
+  must_fail 'image.tag must be a label value' --set-string "image.tag=$bad"
+done
+must_fail 'image.tag must be a label value' --set-string $'image.tag=x"\n          args: ["--spring.config.import=file:/tmp/x.yml"]'
+helm template ci "$chart" $base --set-string image.tag=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > /dev/null
 # The immutable tag still renders.
 helm template ci "$chart" $base --set "image.tag=$IMAGE_TAG" > /dev/null
 imgs="$(helm template ci "$chart" $base --set "image.tag=$IMAGE_TAG" | grep -E '^ *image: ' | sed -E 's/^ *image: //; s/"//g' | sort -u)"
@@ -451,8 +457,6 @@ expect_docs "$default_docs" "$work/defaults.yaml"
 helm template ci "$chart" $base > "$work/baseline.yaml"
 expect_docs "$default_docs" "$work/baseline.yaml"
 cat > "$work/hostile.yaml" <<'VALUES'
-image:
-  tag: "t\"\n          args: [\"--spring.config.import=file:/tmp/x.yml\"]"
 config:
   OIDC_AUDIENCE: "aud\nSPRING_CONFIG_IMPORT: file:/tmp/x.yml"
 # databaseCaBundle.configMapName is pinned to rds-ca-bundle by the guard since 6b6c317: its hostile
@@ -478,7 +482,7 @@ networkPolicy:
   istioNamespace: "istio-system\n          x: y"
   observabilityNamespace: "observability\n          x: y"
 VALUES
-# --set outranks -f, so the hostile render takes image.tag and dataSubnetCidrs from the file only.
+# --set outranks -f, so the hostile render takes dataSubnetCidrs from the file only (a hostile image.tag is refused above).
 hostile_base="${base/--set image.tag=t/}"
 hostile_base="${hostile_base/--set networkPolicy.dataSubnetCidrs=\{10.20.0.0\/24\}/}"
 helm template ci "$chart" $hostile_base -f "$work/hostile.yaml" > "$work/hostile-out.yaml"
