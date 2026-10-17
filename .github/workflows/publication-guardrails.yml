@@ -5,6 +5,9 @@ on:
   push:
     branches: ["main", "dev", "staging"]
 
+permissions:
+  contents: read
+
 jobs:
   local-path-leak-check:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
@@ -14,10 +17,27 @@ jobs:
       - name: Detect local path or identity leakage
         run: |
           set -euo pipefail
-          if rg -n "/Users/|\\\\Users\\\\|/home/|alicopur" . --glob '!**/.git/**' --glob '!**/build/**' --glob '!**/.gradle/**' --glob '!**/node_modules/**'; then
-            echo "Local path / identity leakage detected"
-            exit 1
-          fi
+          # ripgrep is pinned and checked before use, so a missing or failing rg is an error, never a clean scan.
+          RG_DIR=$(mktemp -d)
+          case "$(uname -m)" in
+            x86_64)
+              rg_asset=ripgrep-14.1.0-x86_64-unknown-linux-musl; rg_sha=f84757b07f425fe5cf11d87df6644691c644a5cd2348a2c670894272999d3ba7 ;;
+            aarch64|arm64)
+              rg_asset=ripgrep-14.1.0-aarch64-unknown-linux-gnu; rg_sha=c8c210b99844fbf16b7a36d1c963e8351bca5ff2dd7c788f5fba4ac18ba8c60d ;;
+            *) echo "unsupported runner architecture $(uname -m)"; exit 1 ;;
+          esac
+          curl -sSfL -o "$RG_DIR/rg.tar.gz" "https://github.com/BurntSushi/ripgrep/releases/download/14.1.0/${rg_asset}.tar.gz"
+          echo "${rg_sha}  $RG_DIR/rg.tar.gz" | sha256sum -c -
+          tar -xz -C "$RG_DIR" -f "$RG_DIR/rg.tar.gz"
+          export PATH="$RG_DIR/${rg_asset}:$PATH"
+          command -v rg >/dev/null || { echo "ripgrep (rg) is required on this runner"; exit 1; }
+          status=0
+          rg -n "/Users/|\\\\Users\\\\|/home/|alicopur" . --glob '!**/.git/**' --glob '!**/build/**' --glob '!**/.gradle/**' --glob '!**/node_modules/**' || status=$?
+          case $status in
+            0) echo "Local path / identity leakage detected"; exit 1 ;;
+            1) ;;
+            *) echo "rg failed with exit $status"; exit "$status" ;;
+          esac
 
   secret-pattern-scan:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
@@ -25,13 +45,80 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Scan secret-like patterns
-        # Same pattern and exclusions as before, plus one scoped exemption: the released
-        # internal_system_secrets column name, as that whole word, in the files that hold the
-        # column (listed in the script). The test proves everything else is still caught.
         run: |
           set -euo pipefail
-          bash scripts/ci/secret-pattern-scan-test.sh
-          bash scripts/ci/secret-pattern-scan.sh
+          # ripgrep is pinned and checked before use, so a missing or failing rg is an error, never a clean scan.
+          RG_DIR=$(mktemp -d)
+          case "$(uname -m)" in
+            x86_64)
+              rg_asset=ripgrep-14.1.0-x86_64-unknown-linux-musl; rg_sha=f84757b07f425fe5cf11d87df6644691c644a5cd2348a2c670894272999d3ba7 ;;
+            aarch64|arm64)
+              rg_asset=ripgrep-14.1.0-aarch64-unknown-linux-gnu; rg_sha=c8c210b99844fbf16b7a36d1c963e8351bca5ff2dd7c788f5fba4ac18ba8c60d ;;
+            *) echo "unsupported runner architecture $(uname -m)"; exit 1 ;;
+          esac
+          curl -sSfL -o "$RG_DIR/rg.tar.gz" "https://github.com/BurntSushi/ripgrep/releases/download/14.1.0/${rg_asset}.tar.gz"
+          echo "${rg_sha}  $RG_DIR/rg.tar.gz" | sha256sum -c -
+          tar -xz -C "$RG_DIR" -f "$RG_DIR/rg.tar.gz"
+          export PATH="$RG_DIR/${rg_asset}:$PATH"
+          command -v rg >/dev/null || { echo "ripgrep (rg) is required on this runner"; exit 1; }
+          EXCLUDES=(--glob '!**/.git/**' --glob '!**/build/**' --glob '!**/.gradle/**' --glob '!**/node_modules/**')
+          found=0
+
+          # Key material and token formats: no placeholder exemption.
+          status=0
+          hits=$(rg -n 'BEGIN (RSA|EC|OPENSSH|PRIVATE KEY)|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}|secret[_-]?key' . "${EXCLUDES[@]}") || status=$?
+          case $status in
+            0) ;;
+            1) hits= ;;
+            *) echo "rg failed with exit $status"; exit "$status" ;;
+          esac
+          # This repository's one narrow exemption: the released internal_system_secrets column name,
+          # as that whole word, only in the files that hold the column (schema, JPA entity, data-split
+          # backfill and its rehearsal). Any other key or token match on the same line still fails.
+          COLUMN_FILES=" src/main/resources/db/migration/V1__create_consent_authorization_schema.sql src/main/java/com/enterprise/openfinance/consentauthorization/infrastructure/jwtlifecycle/persistence/InternalSystemSecretJpaEntity.java db/backfill/01_create_stage_tables.sql db/backfill/02_transform_into_consent_service.sql db/backfill/03_reconcile.sql db/backfill/run-backfill.sh db/backfill/test/monolith_fixture.sql scripts/migration/verify-backfill.sh "
+          while IFS= read -r hit; do
+            [ -n "$hit" ] || continue
+            file=${hit%%:*}; file=${file#./}; text=${hit#*:}; text=${text#*:}
+            if [[ "$COLUMN_FILES" == *" $file "* ]] && ! printf '%s\n' "$text" | sed -E 's/\bsecret[_]key\b//g' | rg -q -e 'BEGIN (RSA|EC|OPENSSH|PRIVATE KEY)|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}|secret[_-]?key'; then
+              continue
+            fi
+            echo "$hit"; found=1
+          done <<< "$hits"
+
+          # A password value is tested one match at a time; a quoted key ("password": value) counts too. An empty value, a placeholder (<name>, ${NAME}, ${NAME:}, ${NAME:-},
+          # ${NAME:?message}, a nested ${...} default, var.name, env.NAME), an environment or Terraform reference (env(...),
+          # System.getenv(...), resource.name.attr), a Helm action {{ ... }} or a whole boolean (true or false) is not a secret.
+          # Any other value is reported, including a literal shell default such as ${NAME:-value} or ${NAME:=value}, a value
+          # glued to a placeholder such as ${NAME}abc, and a key whose name ends in password (DB_PASSWORD, dbPassword, PGPASSWORD).
+          PLACEHOLDER='password[\x22\x27]?\s*[:=]\s*[\x22\x27]?(<[A-Za-z0-9_. -]+>|\$\{[A-Za-z_][A-Za-z0-9_.-]*(:(\$\{[A-Za-z0-9_.:-]*\})?|:-)?\}|\$\{[A-Za-z_][A-Za-z0-9_.-]*:\?[^\s}]*\}?|-\}|var\.[A-Za-z_][A-Za-z0-9_]*|env\.[A-Za-z_][A-Za-z0-9_]*|env\([^)]*\)|[A-Za-z_.]*[Gg]etenv\([^)]*\)|[a-z]+(_[a-z0-9]+)+\.[A-Za-z][A-Za-z0-9_-]*\.[a-z_]+|true|false|\{\{([^\s}]*\}\})?)?[\x22\x27]?\s*$'
+          status=0
+          values=$(rg -i -o -n '[A-Za-z0-9_.-]*password[\x22\x27]?\s*[:=]\s*[^\s,;#\x60]*' . "${EXCLUDES[@]}") || status=$?
+          case $status in
+            0) ;;
+            1) values= ;;
+            *) echo "rg failed with exit $status"; exit "$status" ;;
+          esac
+          # This repository's narrow exemptions, each one file and the exact match it may hold:
+          #   application.yml: the internal password from the environment; its default is the RUNTIME_MANAGED sentinel the startup check refuses
+          #   JdbcTlsUrlPolicyTest.java: a TLS-policy test case, a fake password in a JDBC URL
+          #   ConfiguredInternalCredentialAdapter.java: the credential's encoding and a null check (code, no value)
+          #   DatabaseMigrationCommand.java: a variable read from FLYWAY_PASSWORD
+          #   InternalSecurityProperties.java: the credential field and its setter; the default is the RUNTIME_MANAGED sentinel
+          ALLOW='^\./src/main/resources/application\.yml:[0-9]+:internal-password: \$\{OPENFINANCE_INTERNAL_PASSWORD:RUNTIME_MANAGED_INTERNAL_PASSWORD\}$|^\./src/test/java/com/enterprise/openfinance/consentauthorization/infrastructure/config/JdbcTlsUrlPolicyTest\.java:[0-9]+:password=<fake-db-password>&sslmode=disable\x22$|^\./src/main/java/com/enterprise/openfinance/consentauthorization/infrastructure/jwtlifecycle/security/ConfiguredInternalCredentialAdapter\.java:[0-9]+:(this\.encodedPassword = passwordEncoder\.encode\(properties\.getInternalPassword\(\)\)|password ==)$|^\./src/main/java/com/enterprise/openfinance/consentauthorization/infrastructure/persistence/migration/DatabaseMigrationCommand\.java:[0-9]+:password = required\(env$|^\./src/main/java/com/enterprise/openfinance/consentauthorization/infrastructure/jwtlifecycle/config/InternalSecurityProperties\.java:[0-9]+:(internalPassword = \x22RUNTIME_MANAGED_INTERNAL_PASSWORD\x22|this\.internalPassword = internalPassword)$'
+          if [ -n "$values" ]; then
+            status=0
+            kept=$(printf '%s\n' "$values" | rg -v -i -e "$PLACEHOLDER" | rg -v -e "$ALLOW") || status=$?
+            case $status in
+              0) echo "$kept"; found=1 ;;
+              1) ;;
+              *) echo "rg failed with exit $status"; exit "$status" ;;
+            esac
+          fi
+
+          if [ "$found" -ne 0 ]; then
+            echo "Potential secret pattern detected"
+            exit 1
+          fi
 
   readme-doc-link-check:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
