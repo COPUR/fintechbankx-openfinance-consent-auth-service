@@ -117,5 +117,12 @@ jobs:
           python-version: "3.12"
       - name: Install the MongoDB driver used by db/backfill/export_mongo_bindings.py
         run: python -m pip install pymongo==4.10.1
+      - name: PostgreSQL client (hosted runners ship one; the self-hosted runner does not)
+        run: |
+          command -v psql >/dev/null || {
+            sudo apt-get -qq -o DPkg::Lock::Timeout=300 update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get -qq -o DPkg::Lock::Timeout=300 install -y postgresql-client >/dev/null
+          }
+          psql --version
       - name: Rehearse the consent data split (roles, Mongo bindings, re-runs, conflicts, reconciliation)
         run: scripts/migration/verify-backfill.sh
