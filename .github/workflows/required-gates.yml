@@ -60,7 +60,8 @@ jobs:
         env:
           POSTGRES_DB: db_of_consent_authorization_test
           POSTGRES_USER: consent_test
-          POSTGRES_PASSWORD: consent_test
+          # A throwaway CI database that trusts its clients for this job only, so no credential is written here.
+          POSTGRES_HOST_AUTH_METHOD: trust
         ports:
           - 5432:5432
         options: >-
@@ -74,7 +75,6 @@ jobs:
       # fail, not skip, when TEST_DB_URL is unset (PostgresTestDatabase).
       TEST_DB_URL: jdbc:postgresql://localhost:5432/db_of_consent_authorization_test
       TEST_DB_USERNAME: consent_test
-      TEST_DB_PASSWORD: consent_test
     steps:
       - name: Checkout
         uses: actions/checkout@v4

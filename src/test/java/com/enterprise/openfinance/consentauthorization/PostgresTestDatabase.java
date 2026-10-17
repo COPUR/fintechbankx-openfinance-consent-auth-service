@@ -50,7 +50,7 @@ public final class PostgresTestDatabase {
         }
         registry.add("spring.datasource.url", () -> url);
         registry.add("spring.datasource.username", () -> env(env, "TEST_DB_USERNAME", "consent_test"));
-        registry.add("spring.datasource.password", () -> env(env, "TEST_DB_PASSWORD", "consent_test"));
+        registry.add("spring.datasource.password", () -> env(env, "TEST_DB_PASSWORD", ""));
     }
 
     private static String url(Map<String, String> env) {

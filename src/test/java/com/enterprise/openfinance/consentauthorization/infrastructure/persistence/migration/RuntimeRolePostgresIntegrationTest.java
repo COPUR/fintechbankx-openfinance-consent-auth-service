@@ -150,6 +150,6 @@ class RuntimeRolePostgresIntegrationTest {
 
     private static Connection admin(String url) throws SQLException {
         return DriverManager.getConnection(url, System.getenv().getOrDefault("TEST_DB_USERNAME", "consent_test"),
-                System.getenv().getOrDefault("TEST_DB_PASSWORD", "consent_test"));
+                System.getenv().getOrDefault("TEST_DB_PASSWORD", ""));
     }
 }

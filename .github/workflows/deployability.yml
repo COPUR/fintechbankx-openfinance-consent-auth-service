@@ -81,7 +81,8 @@ jobs:
         image: postgres:16-alpine
         env:
           POSTGRES_USER: backfill
-          POSTGRES_PASSWORD: backfill
+          # A throwaway CI database that trusts its clients for this job only, so no credential is written here.
+          POSTGRES_HOST_AUTH_METHOD: trust
         ports:
           - 5432:5432
         options: >-
@@ -102,7 +103,6 @@ jobs:
     env:
       PGHOST: localhost
       PGUSER: backfill
-      PGPASSWORD: backfill
       MONGO_URI: mongodb://localhost:27017/
     steps:
       - uses: actions/checkout@v4
