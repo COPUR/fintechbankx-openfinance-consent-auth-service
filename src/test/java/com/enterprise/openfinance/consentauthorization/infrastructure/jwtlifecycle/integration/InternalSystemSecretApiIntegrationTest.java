@@ -25,7 +25,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
                 "openfinance.internal.secrets.storage=database",
                 "openfinance.internal.security.jwt-hmac-secret=0123456789abcdef0123456789abcdef", // gitleaks:allow (test-only HMAC fixture)
                 "openfinance.internal.security.internal-username=test-service",
-                "openfinance.internal.security.internal-password=test-service-password"
+                "openfinance.internal.security.internal-password=<test-service-password>"
         }
 )
 @AutoConfigureMockMvc(addFilters = false)
