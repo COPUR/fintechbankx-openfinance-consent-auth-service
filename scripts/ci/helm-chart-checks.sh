@@ -22,7 +22,7 @@ bash scripts/ci/verify-vendored-guard.sh deploy/helm/consent-authorization-servi
 echo "--- Lint and render chart"
 (
 chart=deploy/helm/consent-authorization-service
-args="--set image.repository=ci/consent-authorization-service --set image.tag=$IMAGE_TAG --set environment=dev"
+args="--set image.repository=ci/consent-authorization-service --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set image.tag=$IMAGE_TAG --set environment=dev"
 if helm template ci "$chart" $args > /dev/null 2>&1; then echo "render must fail without DPOP_PUBLIC_BASE_URL"; exit 1; fi
 args="$args --set config.DPOP_PUBLIC_BASE_URL=https://api.ci.example"
 args="$args --set config.DB_URL=jdbc:postgresql://ci:5432/db_of_consent_authorization_ci?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
@@ -43,13 +43,13 @@ helm template ci "$chart" -f "$chart/values-dev.yaml" $args > /dev/null
 helm template ci "$chart" -f "$chart/values-dev.yaml" $args --set kafka.profile=strimzi > /dev/null
 )
 
-echo "--- Chart refuses a mutable image tag (latest) and an empty one"
+echo "--- Chart renders images only by digest and refuses a mutable tag (latest)"
 (
 # image.tag is the immutable tag the pipeline built (the git SHA), never "latest" in any case: a mutable
-# tag lets a restarted pod run another build than the one released. The chart has no default tag
-# (an empty one fails as required) and takes no digest. Each case keeps the chart's message.
+# tag lets a restarted pod run another build than the one released. The chart has no default digest
+# (images render only as repository@digest; image.digest is required). Each case keeps the chart's message.
 chart=deploy/helm/consent-authorization-service
-base="-f $chart/values-dev.yaml --set image.repository=ci/x --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
+base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
 base="$base --set config.DB_URL=jdbc:postgresql://ci:5432/db_of_consent_authorization_ci?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
 must_fail() {  # <expected text> <helm args...>
   local expect="$1" out; shift
@@ -60,16 +60,21 @@ must_fail() {  # <expected text> <helm args...>
 for tag in latest Latest LATEST; do
   must_fail "image.tag \"$tag\" is refused" --set "image.tag=$tag"
 done
-must_fail 'image.tag is required' --set image.tag=
+must_fail 'image.digest is required' --set-string image.digest=
+for bad in "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0" sha256:ABC aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "sha512:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "v1@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; do
+  must_fail 'is refused: it must be sha256:<64 lowercase hex>' --set-string "image.digest=$bad"
+done
 # The immutable tag still renders.
 helm template ci "$chart" $base --set "image.tag=$IMAGE_TAG" > /dev/null
+imgs="$(helm template ci "$chart" $base --set "image.tag=$IMAGE_TAG" | grep -E '^ *image: ' | sed -E 's/^ *image: //; s/"//g' | sort -u)"
+[ "$imgs" = "ci/x@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ] || { echo "images other than ci/x@<digest> rendered: $imgs"; exit 1; }
 )
 
 echo "--- Mesh rules from the platform contract"
 (
 chart=deploy/helm/consent-authorization-service
 db="--set config.DB_URL=jdbc:postgresql://ci:5432/db_of_consent_authorization_ci?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
-out="$(helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.tag=t $db \
+out="$(helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set image.tag=t $db \
   --set "networkPolicy.dataSubnetCidrs={10.20.0.0/24}")"
 if grep -qE 'kind: (PeerAuthentication|DestinationRule)|excludeInboundPorts|excludeOutboundPorts' <<< "$out"; then
   echo "chart must not ship PeerAuthentication/DestinationRule or port exclusions with the MSK profile"
@@ -80,7 +85,7 @@ sa="$(echo "$out" | sed -n 's/^ *serviceAccountName: *//p' | sed -n 1p | tr -d '
 # includes it; the Flyway Job pod carries name=<service account> (the mesh grants
 # Aurora egress on it) and component=db-migration, so nothing selects it.
 np="--set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
-base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t $np $db"
+base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set image.tag=t $np $db"
 block() { awk -v start="$1" -v ind="$2" '$0 ~ "^"start"$" {f=1; next} f && $0 !~ "^"ind {f=0} f'; }
 for t in "service.yaml|  selector:|    " "deployment.yaml|    matchLabels:|      " \
          "pdb.yaml|    matchLabels:|      " "networkpolicy.yaml|    matchLabels:|      "; do
@@ -113,7 +118,7 @@ echo "--- No serving selector matches the migration Job pod; its own NetworkPoli
 # matchExpressions), instead of only looking for component=service in them.
 chart=deploy/helm/consent-authorization-service
 cidrs="10.20.0.0/24,10.20.1.0/24"
-helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.tag=t \
+helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set image.tag=t \
   --set "networkPolicy.dataSubnetCidrs={$cidrs}" \
   --set "config.DB_URL=jdbc:postgresql://ci:5432/db_of_consent_authorization_ci?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem" \
   > rendered-migration.yaml
@@ -179,7 +184,7 @@ echo "--- Chart refuses JDBC URLs that do not verify the server certificate"
 (
 # deploy/terraform output jdbc_url: TLS verified against the platform RDS CA bundle.
 chart=deploy/helm/consent-authorization-service
-base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
+base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
 for url in 'jdbc:postgresql://ci:5432/x?sslmode=require' \
            'jdbc:postgresql://ci:5432/x?sslmode=verify-full' \
            'jdbc:postgresql://ci:5432/x?sslmode=verify-ca&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem' \
@@ -199,7 +204,7 @@ echo "--- Migration Job and service container mount the platform RDS CA bundle"
 # ConfigMap rds-ca-bundle, key global-bundle.pem, published by trust-manager (platform
 # contract); same shape as the shared chart.
 chart=deploy/helm/consent-authorization-service
-helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.tag=t \
+helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set image.tag=t \
   --set "networkPolicy.dataSubnetCidrs={10.20.0.0/24}" \
   --set "config.DB_URL=jdbc:postgresql://ci:5432/db_of_consent_authorization_ci?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem" > rendered.yaml
 python3 - rendered.yaml <<'PY'
@@ -224,7 +229,7 @@ echo "--- Chart parses config.DB_URL strictly and refuses datasource overrides e
 # or a config.SPRING_DATASOURCE_URL through. Equivalent of the shared chart's strict
 # parse (cicd-templates 13ca2c6 charts/fintechbankx-service/templates/_helpers.tpl:76-211).
 chart=deploy/helm/consent-authorization-service
-base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
+base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
 good='jdbc:postgresql://ci:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem'
 failed=0
 must_fail() {  # <expected text in the error> <helm args...>
@@ -306,7 +311,7 @@ echo "--- Chart refuses configuration imports and profile overrides in config an
 # as a chart-rendered value on optional:configtree:/etc/fintechbankx/config/; this chart
 # renders none. The active profiles are chart-rendered too (they gate the startup TLS check).
 chart=deploy/helm/consent-authorization-service
-base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
+base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
 base="$base --set config.DB_URL=jdbc:postgresql://ci:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
 failed=0
 must_fail() {  # <expected text in the error> <helm args...>
@@ -376,7 +381,7 @@ echo "--- Vendored guard: every adapter route refuses, and interpolated keys and
 # case keeps the guard's message so it cannot pass because the render failed for another reason.
 chart=deploy/helm/consent-authorization-service
 good='jdbc:postgresql://ci:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem'
-base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24} --set config.DB_URL=$good"
+base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24} --set config.DB_URL=$good"
 failed=0
 must_fail() {  # <expected text in the error> <helm args...>
   local expect="$1"; shift
@@ -433,7 +438,7 @@ print(" ".join(f"{k}={n}" for k, n in sorted(c.items())))' "$2")"
   if [ "$got" != "$1" ]; then echo "rendered documents differ from the default set: got [$got], want [$1] ($2)"; failed=1; fi
 }
 default_docs="ConfigMap=1 Deployment=1 ExternalSecret=4 HorizontalPodAutoscaler=1 Job=1 NetworkPolicy=2 PodDisruptionBudget=1 Service=1 ServiceAccount=1"
-helm template ci "$chart" --set image.repository=ci/x --set image.tag=t --set environment=dev \
+helm template ci "$chart" --set image.repository=ci/x --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set image.tag=t --set environment=dev \
   --set config.DPOP_PUBLIC_BASE_URL=https://api.ci.example --set config.DB_URL="$good" \
   --set "networkPolicy.dataSubnetCidrs={10.20.0.0/24}" > "$work/defaults.yaml"
 expect_docs "$default_docs" "$work/defaults.yaml"
@@ -498,7 +503,7 @@ for key, spec in pods(base):
     for c, o in zip(spec["containers"], other["containers"]):
         assert c.keys() == o.keys(), f"{key}: container fields changed: {sorted(set(o) ^ set(c))}"
         assert [e["name"] for e in c.get("env", [])] == [e["name"] for e in o.get("env", [])], f"{key}: env names changed"
-        assert o["image"].startswith("ci/x:t\"\n"), f"{key}: image tag not kept as one value"
+        assert o["image"] == "ci/x@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", f"{key}: image is not the digest form: {o['image']}"
     vols = {v["name"]: v for v in other["volumes"]}
     assert vols["rds-ca-bundle"]["configMap"].keys() == {"name", "items"}, f"{key}: configMap volume fields changed"
 cm = next(d for (k, _), d in bad.items() if k == "ConfigMap")
@@ -545,7 +550,7 @@ echo "--- Platform guard 6b6c317: database CA pin, Kafka client TLS, Secret-only
 # externalSecret.data from values (refused), so the ExternalSecret route is the chart's own entries.
 chart=deploy/helm/consent-authorization-service
 good='jdbc:postgresql://ci:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem'
-base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24} --set config.DB_URL=$good"
+base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24} --set config.DB_URL=$good"
 failed=0
 must_fail() {  # <expected text in the error> <helm args...>
   local expect="$1"; shift
@@ -638,7 +643,7 @@ echo "--- Pods run the chart's profiles with the mounted RDS CA bundle path (sta
 # AwsTransportSecurityConfiguration (on by default, fintechbankx.tls.enforce) fails startup
 # unless DB_URL verifies against DATABASE_CA_BUNDLE and Kafka is SASL_SSL (SSL with kafka-strimzi).
 chart=deploy/helm/consent-authorization-service
-base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
+base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24}"
 base="$base --set config.DB_URL=jdbc:postgresql://ci:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
 for profile in msk strimzi; do
   helm template ci "$chart" $base --set kafka.profile=$profile > profile.yaml
@@ -662,7 +667,7 @@ echo "--- Migration Job passes the RDS CA bundle path to DatabaseMigrationComman
 (
 # DatabaseMigrationCommand applies JdbcTlsUrlPolicy to DB_URL against DATABASE_CA_BUNDLE (on by default).
 chart=deploy/helm/consent-authorization-service
-helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.tag=t \
+helm template ci "$chart" -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set image.tag=t \
   --set "networkPolicy.dataSubnetCidrs={10.20.0.0/24}" \
   --set "config.DB_URL=jdbc:postgresql://ci:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem" \
   --show-only templates/migration-job.yaml > job.yaml
@@ -683,7 +688,7 @@ echo "--- No rendered container or ConfigMap carries the startup TLS switch (on 
 # which only application-local.yml and the test resources set. The chart renders no switch
 # and no marker in any spelling; the guard refuses the key in config, extraEnv and JVM options.
 chart=deploy/helm/consent-authorization-service
-base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24} --set config.DB_URL=jdbc:postgresql://ci:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
+base="-f $chart/values-dev.yaml --set image.repository=ci/x --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set image.tag=t --set networkPolicy.dataSubnetCidrs={10.20.0.0/24} --set config.DB_URL=jdbc:postgresql://ci:5432/x?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
 for render in --set,kafka.profile=msk --set,kafka.profile=strimzi; do
   helm template ci "$chart" $base ${render//,/ } > switch.yaml
   python3 - switch.yaml "Deployment/consent-authorization-service,Job/migrate" <<'PY'
@@ -721,7 +726,7 @@ echo "--- Every upstream guard case of a4f0072..73e1881 that applies to this cha
 chart=deploy/helm/consent-authorization-service
 bash scripts/ci/guard-upstream-cases.sh "$chart" --strimzi kafka.profile=strimzi --database-ca \
   --stricter 'extraEnv is refused \(|is refused: JVM options must not mention jdbc, ssl, spring, kafka' -- \
-  -f "$chart/values-dev.yaml" --set image.repository=ci/x --set "image.tag=$IMAGE_TAG" \
+  -f "$chart/values-dev.yaml" --set image.repository=ci/x --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set "image.tag=$IMAGE_TAG" \
   --set "networkPolicy.dataSubnetCidrs={10.20.0.0/24}" \
   --set "config.DB_URL=jdbc:postgresql://ci:5432/db_of_consent_authorization_ci?sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"
 )

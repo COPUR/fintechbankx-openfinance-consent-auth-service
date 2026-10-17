@@ -8,6 +8,7 @@ environment: ""    # dev | staging | prod; selects the Secrets Manager paths <en
 
 image:
   repository: ""   # e.g. <account>.dkr.ecr.<region>.amazonaws.com/fintechbankx/consent-authorization-service
+  digest: ""       # sha256:<64 hex>, the built and signed image; images render as repository@digest
   tag: ""          # immutable tag (git SHA); never "latest". Also the pod's version label.
   pullPolicy: IfNotPresent
 
