@@ -47,6 +47,8 @@ class ConsentEventEnvelopeFactoryTest {
         assertThat(data.path("expiresAt").asText()).isEqualTo("2026-03-02T08:00:00Z");
         assertThat(data.path("authorizedAt").asText()).isEqualTo("2026-03-01T08:01:00Z");
         assertThat(data.path("revokedAt").asText()).isEqualTo("2026-03-01T09:00:00Z");
+        assertThat(data.path("fullBalancesGranted").isBoolean()).isTrue();
+        assertThat(data.path("fullBalancesGranted").asBoolean()).as("not granted: masked").isFalse();
         assertThat(row.getPayload()).doesNotContain("0501234567").doesNotContain("revocationReason");
     }
 
@@ -73,5 +75,22 @@ class ConsentEventEnvelopeFactoryTest {
         assertThat(data.path("accountIds").isArray()).isTrue();
         assertThat(data.path("accountIds")).isEmpty();
         assertThat(json.readTree(row.getPayload()).path("causationId").isNull()).isTrue();
+        assertThat(data.has("fullBalancesGranted")).as("always emitted").isTrue();
+        assertThat(data.path("fullBalancesGranted").isBoolean()).isTrue();
+        assertThat(data.path("fullBalancesGranted").asBoolean()).as("a new consent is masked").isFalse();
+    }
+
+    @Test
+    void shouldPublishFullBalancesGrantedOnEveryConsentEventType() throws Exception {
+        Consent consent = Consent.restore("CONSENT-44", "CUST-44", "TPP-44", Set.of("READACCOUNTS", "READBALANCES"),
+                Set.of(), Set.of("ACC-1"), true, "Treasury", CREATED, CREATED.plusSeconds(600), ConsentStatus.AUTHORIZED,
+                CREATED.plusSeconds(10), null, null, 1L);
+
+        for (ConsentEventType type : ConsentEventType.values()) {
+            OutboxEventJpaEntity row = factory.toOutboxRow(ConsentLifecycleEvent.from(consent, type, CREATED), "corr", null);
+            JsonNode data = json.readTree(row.getPayload()).path("data");
+            assertThat(data.path("fullBalancesGranted").isBoolean()).as(type.name()).isTrue();
+            assertThat(data.path("fullBalancesGranted").asBoolean()).as(type.name()).isTrue();
+        }
     }
 }

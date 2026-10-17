@@ -83,7 +83,7 @@ public class ConsentManagementService implements ConsentManagementUseCase {
                 .map(consent -> {
                     ConsentStatus previousStatus = consent.getStatus();
                     try {
-                        consent.authorize(command.selectedAccountIds(), accountOwnership, Instant.now(clock));
+                        consent.authorize(command.selectedAccountIds(), command.fullBalances(), accountOwnership, Instant.now(clock));
                         Consent saved = consentStore.save(consent);
                         if (previousStatus != saved.getStatus()) {
                             publish(saved, ConsentEventType.AUTHORIZED, saved.getAuthorizedAt());

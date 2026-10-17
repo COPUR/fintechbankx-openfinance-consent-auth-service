@@ -84,7 +84,8 @@ jobs:
           # A throwaway CI database that trusts its clients for this job only, so no credential is written here.
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
-          - 5432
+          # Loopback only, on a port the runner picks: the shared fbx-ci Docker host reaches it, nothing else does.
+          - "127.0.0.1::5432"
         options: >-
           --health-cmd "pg_isready -U backfill"
           --health-interval 5s
@@ -94,7 +95,8 @@ jobs:
       mongo:
         image: mongo:7.0
         ports:
-          - 27017
+          # Loopback only, on a port the runner picks: the shared fbx-ci Docker host reaches it, nothing else does.
+          - "127.0.0.1::27017"
         options: >-
           --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping: 1})'"
           --health-interval 5s

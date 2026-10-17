@@ -45,14 +45,16 @@ public class FirstPartyConsentController {
     }
 
     /**
-     * The customer authorizes the consent and selects the accounts it covers
-     * (body optional only for consents without account access).
+     * The customer authorizes the consent, selects the accounts it covers (body
+     * optional only for consents without account access) and may allow full balance
+     * amounts (fullBalances; absent = masked).
      */
     @PostMapping("/{consentId}/authorize")
     public ResponseEntity<ConsentResponse> authorizeConsent(@PathVariable @NotBlank String consentId,
                                                             @RequestBody(required = false) @Valid AuthorizeConsentRequest request) {
         Set<String> selection = request == null || request.accountIds() == null ? Set.of() : request.accountIds();
-        return operations.authorize(callerResolver.currentParty(), consentId, selection);
+        boolean fullBalances = request != null && request.fullBalancesRequested();
+        return operations.authorize(callerResolver.currentParty(), consentId, selection, fullBalances);
     }
 
     @PatchMapping("/{consentId}/revoke")

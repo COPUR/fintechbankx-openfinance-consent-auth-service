@@ -103,7 +103,8 @@ public class ConsentManagementController {
 
     /**
      * Kept for the published contract: a TPP never authorizes a consent (403 for its
-     * own consent, 404 otherwise). The customer authorizes in the bank's channel.
+     * own consent, 404 otherwise). The customer authorizes in the bank's channel. No
+     * request body is read, so a TPP can never select accounts or allow full balances.
      */
     @PostMapping("/{consentId}/authorize")
     public ResponseEntity<ConsentResponse> authorizeConsent(
@@ -112,7 +113,7 @@ public class ConsentManagementController {
             @RequestHeader("X-FAPI-Interaction-ID") @NotBlank String interactionId,
             @PathVariable @NotBlank String consentId) {
         validateSecurityHeaders(authorization, interactionId);
-        return operations.authorize(callerResolver.currentParty(), consentId, Set.of());
+        return operations.authorize(callerResolver.currentParty(), consentId, Set.of(), false);
     }
 
     @PatchMapping("/{consentId}/revoke")

@@ -185,6 +185,46 @@ class ConsentDurabilityPostgresIntegrationTest {
     }
 
     @Test
+    void persistsTheFullBalancesGrantAndPublishesItOnEveryLaterFact() {
+        Consent granted = consentManagement.createConsent(new CreateConsentCommand(
+                "CUST-PG-FB", "TPP-PG", Set.of("ReadAccounts", "ReadBalances"), "Treasury", Instant.now().plus(1, ChronoUnit.DAYS)));
+        Consent masked = consentManagement.createConsent(new CreateConsentCommand(
+                "CUST-PG-FB", "TPP-PG", Set.of("ReadBalances"), "Treasury", Instant.now().plus(1, ChronoUnit.DAYS)));
+        assertThat(fullBalancesColumn(granted.getConsentId())).as("created: masked").isFalse();
+
+        consentManagement.authorizeConsent(new AuthorizeConsentCommand(granted.getConsentId(), Set.of("ACC-FB-1"), true));
+        consentManagement.authorizeConsent(new AuthorizeConsentCommand(masked.getConsentId(), Set.of("ACC-FB-1")));
+        consentManagement.revokeConsent(granted.getConsentId(), "customer request");
+
+        assertThat(fullBalancesColumn(granted.getConsentId())).isTrue();
+        assertThat(fullBalancesColumn(masked.getConsentId())).isFalse();
+        assertThat(consentStore.findById(granted.getConsentId()).orElseThrow().isFullBalancesGranted()).isTrue();
+        assertThat(consentStore.findById(masked.getConsentId()).orElseThrow().isFullBalancesGranted()).isFalse();
+        assertThat(jdbc.queryForList("select event_type || '=' || (payload->'data'->>'fullBalancesGranted') from " + SCHEMA
+                + "outbox_event where aggregate_id = ? order by created_seq", String.class, granted.getConsentId()))
+                .containsExactly("OpenFinance.Consent.Created.v1=false", "OpenFinance.Consent.Authorized.v1=true",
+                        "OpenFinance.Consent.Revoked.v1=true");
+    }
+
+    @Test
+    void fullBalancesGrantedIsANotNullBooleanColumnThatDefaultsToMasked() {
+        assertThat(jdbc.queryForMap("select data_type, is_nullable, column_default from information_schema.columns "
+                + "where table_schema = 'sc_of_consent_authorization' and table_name = 'consents' "
+                + "and column_name = 'full_balances_granted'"))
+                .containsEntry("data_type", "boolean").containsEntry("is_nullable", "NO").containsEntry("column_default", "false");
+        jdbc.update("insert into " + SCHEMA + "consents (consent_id, customer_id, participant_id, purpose, status, created_at, expires_at) "
+                + "values ('CONSENT-SQL', 'CUST-SQL', 'TPP-SQL', 'PFM', 'PENDING', now(), now() + interval '1 day')");
+
+        assertThat(fullBalancesColumn("CONSENT-SQL")).isFalse();
+        assertThat(consentStore.findById("CONSENT-SQL").orElseThrow().isFullBalancesGranted()).isFalse();
+    }
+
+    private Boolean fullBalancesColumn(String consentId) {
+        return jdbc.queryForObject("select full_balances_granted from " + SCHEMA + "consents where consent_id = ?",
+                Boolean.class, consentId);
+    }
+
+    @Test
     void rejectsAWriteFromAStaleCopyOfTheConsent() {
         Consent created = consentManagement.createConsent(command("CUST-STALE", Set.of()));
         Consent staleCopy = consentStore.findById(created.getConsentId()).orElseThrow();

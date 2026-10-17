@@ -28,6 +28,13 @@ import java.util.regex.Pattern;
  * also the retention of the evt.of.consent.v1 topic, so a consumer rebuilding
  * from the earliest offset sees every consent that can still be active. Raising
  * the maximum requires raising the topic retention with it.
+ *
+ * <p>Balances: amounts are masked unless the PSU explicitly allows full balance
+ * amounts when authorizing ({@link #isFullBalancesGranted()}). Fail closed: the
+ * grant is false at creation, stays false unless the PSU asks for it in
+ * {@link #authorize(Set, boolean, AccountOwnershipPort, Instant)}, requires the
+ * READBALANCES scope and is fixed once the consent is authorized. Neither the TPP
+ * nor any other caller can set it.
  */
 public final class Consent {
 
@@ -56,6 +63,9 @@ public final class Consent {
             "READMETADATA"
     );
 
+    /** The only scope under which the PSU may allow full (unmasked) balance amounts. */
+    private static final String READ_BALANCES = "READBALANCES";
+
     /** Scopes that read account data; they need at least one PSU-selected account. */
     private static final Set<String> ACCOUNT_READING_SCOPES = Set.of(
             "READACCOUNTS",
@@ -75,6 +85,7 @@ public final class Consent {
     private final Set<String> scopes;
     private final Set<String> requestedAccountIds;
     private Set<String> accountIds;
+    private boolean fullBalancesGranted;
     private final String purpose;
     private final Instant createdAt;
     private final Instant expiresAt;
@@ -140,7 +151,8 @@ public final class Consent {
      * Rebuilds a consent from persisted state. {@code version} is the persistence
      * store's optimistic-lock version; it becomes the public aggregateVersion.
      * {@code requestedAccountIds} are the TPP's request, {@code accountIds} the
-     * PSU-selected binding (empty = no account access).
+     * PSU-selected binding (empty = no account access). The consent is restored
+     * without a full-balances grant (balances masked).
      */
     public static Consent restore(
             String consentId,
@@ -149,6 +161,30 @@ public final class Consent {
             Set<String> scopes,
             Set<String> requestedAccountIds,
             Set<String> accountIds,
+            String purpose,
+            Instant createdAt,
+            Instant expiresAt,
+            ConsentStatus status,
+            Instant authorizedAt,
+            Instant revokedAt,
+            String revocationReason,
+            long version) {
+        return restore(consentId, customerId, participantId, scopes, requestedAccountIds, accountIds, false, purpose,
+                createdAt, expiresAt, status, authorizedAt, revokedAt, revocationReason, version);
+    }
+
+    /**
+     * Rebuilds a consent from persisted state, including the PSU's persisted
+     * full-balances grant ({@code fullBalancesGranted}; false = balances masked).
+     */
+    public static Consent restore(
+            String consentId,
+            String customerId,
+            String participantId,
+            Set<String> scopes,
+            Set<String> requestedAccountIds,
+            Set<String> accountIds,
+            boolean fullBalancesGranted,
             String purpose,
             Instant createdAt,
             Instant expiresAt,
@@ -174,6 +210,7 @@ public final class Consent {
                 createdAt,
                 expiresAt);
         consent.status = status;
+        consent.fullBalancesGranted = fullBalancesGranted;
         consent.authorizedAt = authorizedAt;
         consent.revokedAt = revokedAt;
         consent.revocationReason = revocationReason;
@@ -203,14 +240,27 @@ public final class Consent {
     }
 
     /**
-     * The PSU authorizes the consent and binds it to the accounts they selected.
-     * Repeating the same selection on an authorized consent is a no-op; a different
-     * selection is rejected (the binding is fixed once authorized).
+     * The PSU authorizes the consent with the accounts they selected and without
+     * allowing full balance amounts (balances stay masked).
      *
-     * @param selectedAccountIds accounts the PSU selected (empty = no account access)
-     * @param ownership          answers whether the PSU holds each selected account
+     * @see #authorize(Set, boolean, AccountOwnershipPort, Instant)
      */
     public void authorize(Set<String> selectedAccountIds, AccountOwnershipPort ownership, Instant at) {
+        authorize(selectedAccountIds, false, ownership, at);
+    }
+
+    /**
+     * The PSU authorizes the consent, binds it to the accounts they selected and
+     * decides whether balances may be shown in full. Repeating the same selection
+     * and the same grant on an authorized consent is a no-op; a different selection
+     * or a different grant is rejected (both are fixed once authorized).
+     *
+     * @param selectedAccountIds accounts the PSU selected (empty = no account access)
+     * @param fullBalances       true only when the PSU explicitly allowed full balance
+     *                           amounts; requires the READBALANCES scope
+     * @param ownership          answers whether the PSU holds each selected account
+     */
+    public void authorize(Set<String> selectedAccountIds, boolean fullBalances, AccountOwnershipPort ownership, Instant at) {
         if (status == ConsentStatus.REVOKED) {
             throw new IllegalStateException("cannot authorize a revoked consent");
         }
@@ -219,14 +269,21 @@ public final class Consent {
             throw new IllegalStateException("cannot authorize an expired consent");
         }
         Set<String> selection = normalizeAccountIds(selectedAccountIds);
+        if (fullBalances && !scopes.contains(READ_BALANCES)) {
+            throw new IllegalArgumentException("fullBalances requires the ReadBalances scope");
+        }
         if (status == ConsentStatus.AUTHORIZED) {
             if (!selection.equals(accountIds)) {
                 throw new IllegalStateException("consent is already authorized; its accounts cannot be changed");
+            }
+            if (fullBalances != fullBalancesGranted) {
+                throw new IllegalStateException("consent is already authorized; its full-balances grant cannot be changed");
             }
             return;
         }
         checkSelection(selection, ownership);
         accountIds = Set.copyOf(selection);
+        fullBalancesGranted = fullBalances;
         status = ConsentStatus.AUTHORIZED;
         authorizedAt = at;
     }
@@ -377,6 +434,14 @@ public final class Consent {
     /** Optimistic-lock version of the persisted consent (0 before the first save). */
     public long getVersion() {
         return version;
+    }
+
+    /**
+     * True only when the PSU explicitly allowed full balance amounts when authorizing
+     * (always with the READBALANCES scope). False means balances are masked.
+     */
+    public boolean isFullBalancesGranted() {
+        return fullBalancesGranted;
     }
 
     public String getPurpose() {

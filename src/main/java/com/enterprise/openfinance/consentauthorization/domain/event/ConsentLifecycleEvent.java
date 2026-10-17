@@ -13,7 +13,9 @@ import java.util.UUID;
  * {@code aggregateVersion} is the persisted version. Carries ids and facts only:
  * no names, no raw account numbers and no revocation free text.
  * {@code accountIds} are the accounts the PSU selected when authorizing (never the
- * TPP's request); empty means no account access.
+ * TPP's request); empty means no account access. {@code fullBalancesGranted} is
+ * true only when the PSU explicitly allowed full balance amounts when authorizing;
+ * false means balances are masked.
  */
 public record ConsentLifecycleEvent(
         UUID eventId,
@@ -23,6 +25,7 @@ public record ConsentLifecycleEvent(
         String participantId,
         List<String> scopes,
         List<String> accountIds,
+        boolean fullBalancesGranted,
         String purpose,
         ConsentStatus status,
         Instant createdAt,
@@ -48,6 +51,7 @@ public record ConsentLifecycleEvent(
                 consent.getParticipantId(),
                 List.copyOf(consent.getScopes()),
                 List.copyOf(consent.getAccountIds()),
+                consent.isFullBalancesGranted(),
                 consent.getPurpose(),
                 consent.getStatus(),
                 consent.getCreatedAt(),

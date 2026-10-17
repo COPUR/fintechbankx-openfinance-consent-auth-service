@@ -17,8 +17,11 @@ public interface ConsentManagementUseCase {
     List<Consent> listConsentsByCustomer(String customerId);
 
     /**
-     * The PSU authorizes the consent with their account selection. Throws
-     * IllegalArgumentException for an invalid selection,
+     * The PSU authorizes the consent with their account selection and their
+     * full-balances decision (false = balances masked). Throws
+     * IllegalArgumentException for an invalid selection or for full balances
+     * without the ReadBalances scope, IllegalStateException when an authorized
+     * consent's accounts or full-balances grant would change,
      * AccountSelectionNotPermittedException when an account is not the PSU's (or the
      * channel may not select accounts) and AccountDirectoryUnavailableException when
      * ownership cannot be established (fail closed).

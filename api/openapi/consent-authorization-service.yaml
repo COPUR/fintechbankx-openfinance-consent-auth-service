@@ -115,7 +115,9 @@ paths:
       description: >-
         Kept for compatibility. A TPP cannot authorize a consent: 403 for its own
         consent, 404 for any other. The customer authorizes with an account
-        selection through POST /api/v1/consents/{ConsentId}/authorize.
+        selection, and may allow full balance amounts, through
+        POST /api/v1/consents/{ConsentId}/authorize. No request body is read here,
+        so a TPP can neither select accounts nor set fullBalancesGranted.
       operationId: authorizeConsent
       tags:
         - Consents
@@ -312,6 +314,16 @@ components:
           uniqueItems: true
           items:
             type: string
+        fullBalancesGranted:
+          type: boolean
+          readOnly: true
+          default: false
+          description: >-
+            Read-only. True only when the customer explicitly allowed full balance
+            amounts when authorizing (requires the ReadBalances scope). Absent or
+            false means balances are masked. Only the customer sets it, in the
+            first-party channel (POST /api/v1/consents/{ConsentId}/authorize); a TPP
+            never can.
         purpose:
           type: string
         createdAt:

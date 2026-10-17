@@ -21,8 +21,8 @@ import java.util.Set;
 /**
  * Row of sc_of_consent_authorization.consents (schema from hibernate.default_schema).
  * Scopes and the TPP's requested accounts are fixed at creation. The bound accounts
- * (consent_accounts) are written once, when the PSU authorizes with a selection;
- * lifecycle changes bump {@code version}.
+ * (consent_accounts) and the full-balances grant are written once, when the PSU
+ * authorizes; lifecycle changes bump {@code version}.
  */
 @Entity
 @Table(name = "consents")
@@ -54,6 +54,10 @@ public class ConsentJpaEntity {
     @CollectionTable(name = "consent_requested_accounts", joinColumns = @JoinColumn(name = "consent_id"))
     @Column(name = "account_id", nullable = false, length = 64)
     private Set<String> requestedAccountIds = new LinkedHashSet<>();
+
+    /** True only when the PSU explicitly allowed full balance amounts; false = masked (V9). */
+    @Column(name = "full_balances_granted", nullable = false)
+    private boolean fullBalancesGranted;
 
     @Column(name = "purpose", nullable = false, length = 500)
     private String purpose;
@@ -101,6 +105,7 @@ public class ConsentJpaEntity {
         purpose = consent.getPurpose();
         expiresAt = consent.getExpiresAt();
         status = consent.getStatus();
+        fullBalancesGranted = consent.isFullBalancesGranted();
         authorizedAt = consent.getAuthorizedAt();
         revokedAt = consent.getRevokedAt();
         revocationReason = consent.getRevocationReason();
@@ -122,6 +127,7 @@ public class ConsentJpaEntity {
                 scopes,
                 requestedAccountIds,
                 accountIds,
+                fullBalancesGranted,
                 purpose,
                 createdAt,
                 expiresAt,

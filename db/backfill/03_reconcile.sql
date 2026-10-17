@@ -104,6 +104,22 @@ SELECT kind, problem, id FROM (
                       WHERE a.consent_id = o.aggregate_id), '[]'::jsonb)
        AND EXISTS (SELECT 1 FROM classified k WHERE k.consent_id = o.aggregate_id AND k.class = 'equal')
     UNION ALL
+    -- Decision 4: a migrated consent never carries the full-balances grant; only the
+    -- customer's explicit grant at authorization in this service sets it.
+    SELECT 6, 'fail', 'full-balances-on-migrated-consent', k.consent_id
+      FROM classified k
+      JOIN consents c ON c.consent_id = k.consent_id
+     WHERE k.class = 'equal'
+       AND c.full_balances_granted IS DISTINCT FROM false
+    UNION ALL
+    SELECT 6, 'fail', 'event-full-balances-differs-from-consent', o.aggregate_id
+      FROM outbox_event o
+      JOIN consents c ON c.consent_id = o.aggregate_id
+     WHERE o.correlation_id LIKE 'backfill:%'
+       AND o.event_id = md5('elms-consent-backfill:' || c.consent_id || ':' || c.status)::uuid
+       AND o.payload->'data'->'fullBalancesGranted' IS DISTINCT FROM to_jsonb(c.full_balances_granted)
+       AND EXISTS (SELECT 1 FROM classified k WHERE k.consent_id = o.aggregate_id AND k.class = 'equal')
+    UNION ALL
     SELECT 7, 'info', 'binding-for-unknown-consent', b.consent_id
       FROM (SELECT DISTINCT consent_id FROM backfill_stage.consent_account_bindings) b
      WHERE NOT EXISTS (SELECT 1 FROM backfill_stage.consents s WHERE s.consent_id = b.consent_id)

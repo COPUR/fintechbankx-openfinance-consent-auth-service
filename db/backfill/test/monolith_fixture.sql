@@ -79,13 +79,23 @@ VALUES
   TIMESTAMPTZ '2026-08-01 08:00:00+00', TIMESTAMPTZ '2027-08-01 08:00:00+00', TIMESTAMPTZ '2026-08-01 08:01:00+00',
   TIMESTAMPTZ '2026-08-15 12:00:00+00', 'Customer request', 2),
  ('CONS-EXPIRED',    'CUST-200', 'TPP-001', 'Account information', 'EXPIRED',
-  TIMESTAMPTZ '2025-01-01 00:00:00+00', TIMESTAMPTZ '2025-07-01 00:00:00+00', TIMESTAMPTZ '2025-01-01 00:10:00+00', NULL, NULL, 2);
+  TIMESTAMPTZ '2025-01-01 00:00:00+00', TIMESTAMPTZ '2025-07-01 00:00:00+00', TIMESTAMPTZ '2025-01-01 00:10:00+00', NULL, NULL, 2),
+ -- Corporate consents with ReadBalances; whatever their entitlement (Mongo), they migrate masked.
+ ('CONS-CORP-FULL',       'CUST-400', 'TPP-004', 'Treasury', 'AUTHORIZED',
+  TIMESTAMPTZ '2026-09-20 09:00:00+00', TIMESTAMPTZ '2026-12-15 09:00:00+00', TIMESTAMPTZ '2026-09-20 09:01:00+00', NULL, NULL, 1),
+ ('CONS-CORP-RESTRICTED', 'CUST-400', 'TPP-004', 'Treasury', 'AUTHORIZED',
+  TIMESTAMPTZ '2026-09-20 09:00:00+00', TIMESTAMPTZ '2026-12-15 09:00:00+00', TIMESTAMPTZ '2026-09-20 09:02:00+00', NULL, NULL, 1),
+ ('CONS-CORP-BLANK',      'CUST-400', 'TPP-004', 'Treasury', 'AUTHORIZED',
+  TIMESTAMPTZ '2026-09-20 09:00:00+00', TIMESTAMPTZ '2026-12-15 09:00:00+00', TIMESTAMPTZ '2026-09-20 09:03:00+00', NULL, NULL, 1);
 
 INSERT INTO consent_authorization.consent_scopes (consent_id, scope) VALUES
  ('CONS-PENDING', 'ReadAccounts'), ('CONS-PENDING', 'ReadBalances'),
  ('CONS-AUTHORIZED', 'ReadTransactions'), ('CONS-AUTHORIZED', 'ReadAccounts'),
  ('CONS-REVOKED', 'InitiatePayments'),
- ('CONS-EXPIRED', 'ReadAccounts');
+ ('CONS-EXPIRED', 'ReadAccounts'),
+ ('CONS-CORP-FULL', 'ReadAccounts'), ('CONS-CORP-FULL', 'ReadBalances'),
+ ('CONS-CORP-RESTRICTED', 'ReadAccounts'), ('CONS-CORP-RESTRICTED', 'ReadBalances'),
+ ('CONS-CORP-BLANK', 'ReadAccounts'), ('CONS-CORP-BLANK', 'ReadBalances');
 
 -- Codes: usable (copied), already consumed (not copied), expired (not exported),
 -- and one usable code that the rehearsal consumes in the monolith after run 1.

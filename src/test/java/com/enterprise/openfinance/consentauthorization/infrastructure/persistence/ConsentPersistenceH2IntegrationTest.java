@@ -75,6 +75,19 @@ class ConsentPersistenceH2IntegrationTest {
     }
 
     @Test
+    void theFullBalancesGrantSurvivesAReload() {
+        Consent created = consents.createConsent(new CreateConsentCommand(
+                "CUST-H2-FB", "TPP-H2", Set.of("ReadBalances"), "Treasury", Instant.now().plus(1, ChronoUnit.DAYS)));
+        assertThat(consentStore.findById(created.getConsentId()).orElseThrow().isFullBalancesGranted()).isFalse();
+
+        consents.authorizeConsent(new AuthorizeConsentCommand(created.getConsentId(), Set.of("ACC-H2"), true));
+
+        Consent reloaded = consentStore.findById(created.getConsentId()).orElseThrow();
+        assertThat(reloaded.isFullBalancesGranted()).isTrue();
+        assertThat(reloaded.getVersion()).isEqualTo(1L);
+    }
+
+    @Test
     void staleCopiesAreRejected() {
         Consent created = consents.createConsent(new CreateConsentCommand(
                 "CUST-H2-STALE", "TPP-H2", Set.of("ReadAccounts"), "PFM", Instant.now().plus(1, ChronoUnit.DAYS)));

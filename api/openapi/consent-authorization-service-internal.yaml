@@ -99,7 +99,11 @@ paths:
         ReadTransactions, ReadBeneficiaries, ReadDirectDebits, ReadStandingOrders,
         ReadParties, ReadScheduledPayments, ReadMetadata). Only this selection is
         bound and published; an empty selection means no account access.
-        Repeating the same selection is a no-op; a different one is 409.
+        fullBalances (optional) is the customer's explicit permission to show full
+        balance amounts; it needs the ReadBalances scope. Absent, null or false
+        means balances stay masked. Repeating the same selection and the same
+        fullBalances is a no-op; a different selection or a different fullBalances
+        on an authorized consent is 409.
       operationId: authorizeCustomerConsent
       tags:
         - First-party consents
@@ -124,7 +128,9 @@ paths:
         '400':
           description: >-
             Invalid selection: none for an account-reading consent or for a TPP
-            request of accounts, or an account the TPP did not request
+            request of accounts, or an account the TPP did not request; or
+            fullBalances true on a consent without the ReadBalances scope
+            (message "fullBalances requires the ReadBalances scope")
           content:
             application/json:
               schema:
@@ -148,7 +154,8 @@ paths:
         '409':
           description: >-
             Consent cannot be authorized in its current state (revoked, expired, or
-            already authorized with a different selection)
+            already authorized with a different selection or a different
+            fullBalances)
           content:
             application/json:
               schema:
@@ -268,6 +275,12 @@ components:
           uniqueItems: true
           items:
             type: string
+        fullBalancesGranted:
+          type: boolean
+          default: false
+          description: >-
+            True only when the customer explicitly allowed full balance amounts when
+            authorizing. Absent or false means balances are masked.
         status:
           type: string
           enum: [PENDING, AUTHORIZED, REVOKED, EXPIRED]
@@ -305,6 +318,16 @@ components:
           uniqueItems: true
           items:
             type: string
+        fullBalancesGranted:
+          type: boolean
+          readOnly: true
+          default: false
+          description: >-
+            Read-only. True only when the customer explicitly allowed full balance
+            amounts when authorizing (requires the ReadBalances scope). Absent or
+            false means balances are masked. Only the customer sets it, in the
+            first-party channel (POST /api/v1/consents/{ConsentId}/authorize); a TPP
+            never can.
         purpose:
           type: string
         createdAt:
@@ -337,6 +360,15 @@ components:
             type: string
             minLength: 1
             maxLength: 64
+        fullBalances:
+          type: boolean
+          nullable: true
+          default: false
+          description: >-
+            Optional. True only when the customer explicitly allows full balance
+            amounts for this consent; requires the ReadBalances scope (400
+            otherwise). Absent, null or false means balances stay masked. Fixed once
+            the consent is authorized.
     ErrorResponse:
       type: object
       properties:

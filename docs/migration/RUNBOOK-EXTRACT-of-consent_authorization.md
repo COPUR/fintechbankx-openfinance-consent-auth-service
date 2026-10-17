@@ -77,6 +77,8 @@ MONGO_URI='<read-only mongo uri>' \
 
 Instead of `MONGO_URI` you can pass `BACKFILL_BINDINGS_CSV` with a file that `export_mongo_bindings.py` wrote. Without either, the run stops: consents would otherwise migrate with no account access.
 
+Corporate balances (`full_balances_granted`, V9): every migrated consent stays `false` (masked). Open-finance decision 4 gives full amounts only on the customer's explicit grant at authorization in this service; the monolith's stored corporate `entitlement` is not such a grant and is not read. A customer who wants full amounts on a migrated consent authorizes a new consent with the grant. `03_reconcile.sql` fails if a migrated consent or its backfilled event says otherwise (`full-balances-on-migrated-consent`, `event-full-balances-differs-from-consent`).
+
 1. A preflight check stops the run if V5 is missing or the role lacks its grants.
 2. The run exports the monolith tables in one `REPEATABLE READ READ ONLY` snapshot, then exports the Mongo bindings (ids are validated and must be at most 64 characters).
 3. It stages everything in `backfill_stage` and merges it (`02_transform_into_consent_service.sql`):

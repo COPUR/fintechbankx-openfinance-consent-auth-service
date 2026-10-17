@@ -32,6 +32,17 @@ def main(phase):
                         "scopes": ["ReadAccounts"], "accountIds": ["ACC-100-1"], "expiresAt": EXPIRY})
         bfd.insert_one({"_id": "CONS-REVOKED", "tppId": "TPP-002", "corporateId": "CORP-1", "entitlement": "VIEW",
                         "scopes": ["ReadAccounts"], "accountIds": ["ACC-200-1"], "expiresAt": EXPIRY})
+        # Corporate entitlements of every kind: none of them is carried into full_balances_granted
+        # (decision 4), so every migrated consent, CONS-CORP-FULL included, stays false.
+        bfd.insert_one({"_id": "CONS-PENDING", "tppId": "TPP-001", "corporateId": "CORP-1", "entitlement": " full ",
+                        "scopes": ["ReadAccounts", "ReadBalances"], "accountIds": ["ACC-100-1"], "expiresAt": EXPIRY})
+        bfd.insert_one({"_id": "CONS-CORP-FULL", "tppId": "TPP-004", "corporateId": "CORP-4", "entitlement": "FULL",
+                        "scopes": ["ReadAccounts", "ReadBalances"], "accountIds": ["ACC-400-2"], "expiresAt": EXPIRY})
+        bfd.insert_one({"_id": "CONS-CORP-RESTRICTED", "tppId": "TPP-004", "corporateId": "CORP-4",
+                        "entitlement": " restricted\t", "scopes": ["ReadAccounts", "ReadBalances"],
+                        "accountIds": ["ACC-400-3"], "expiresAt": EXPIRY})
+        bfd.insert_one({"_id": "CONS-CORP-BLANK", "tppId": "TPP-004", "corporateId": "CORP-4", "entitlement": "  ",
+                        "scopes": ["ReadAccounts", "ReadBalances"], "accountIds": ["ACC-400-1"], "expiresAt": EXPIRY})
         # A binding for a consent the monolith's consent schema does not know.
         pfd.insert_one({"_id": "CONS-ORPHAN", "tppId": "TPP-009", "psuId": "CUST-900",
                         "scopes": ["ReadAccounts"], "accountIds": ["ACC-900-1"], "expiresAt": EXPIRY})

@@ -21,6 +21,14 @@
 --                     two sources disagree on a consent nothing is bound (fail
 --                     closed) and 03 reports it. The same agreed set is recorded in
 --                     consent_requested_accounts for every status.
+--   full_balances_granted
+--                     false for every migrated consent (the column default; nothing
+--                     here sets it). Open-finance decision 4: full balance amounts
+--                     need the customer's explicit grant at authorization in this
+--                     service, and the monolith's stored corporate entitlement is not
+--                     such a grant, so it is not carried. A published true could not
+--                     be withdrawn; a migrated consent the customer wants unmasked is
+--                     authorized again with the grant.
 --   codes             only unexpired codes are staged; unconsumed ones are
 --                     inserted, and a code consumed in the monolith is marked
 --                     consumed here. A consumed code is never made usable again.
@@ -31,7 +39,8 @@
 --                     monolith row; topic/eventType by status; eventId is
 --                     md5('elms-consent-backfill:' || consent_id || ':' || status)::uuid,
 --                     so a re-run adds nothing and a later status adds one event.
---                     accountIds = the bound accounts above.
+--                     accountIds = the bound accounts above, fullBalancesGranted =
+--                     the consent's full_balances_granted (false when migrated).
 
 \set ON_ERROR_STOP on
 
@@ -205,6 +214,7 @@ SELECT m.event_id,
                                             FROM consent_scopes sc WHERE sc.consent_id = m.consent_id), '[]'::jsonb),
                'accountIds',    coalesce((SELECT jsonb_agg(a.account_id ORDER BY a.account_id)
                                             FROM consent_accounts a WHERE a.consent_id = m.consent_id), '[]'::jsonb),
+               'fullBalancesGranted', m.full_balances_granted,
                'purpose',       m.purpose,
                'status',        m.status,
                'expiresAt',     backfill_stage.iso_instant(m.expires_at),

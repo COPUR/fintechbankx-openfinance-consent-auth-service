@@ -103,6 +103,53 @@ class ConsentManagementServiceTest {
     }
 
     @Test
+    void shouldThreadThePsuFullBalancesGrantIntoTheConsentAndItsAuthorizedFact() {
+        List<ConsentLifecycleEvent> events = new java.util.ArrayList<>();
+        ConsentManagementService service = new ConsentManagementService(new InMemoryStore(), events::add, OWNED, FIXED_CLOCK);
+        Consent granted = service.createConsent(new CreateConsentCommand(
+                "CUST-FB-1", "TPP-FB", Set.of("ReadAccounts", "ReadBalances"), "Treasury", NOW.plusSeconds(600)));
+        Consent masked = service.createConsent(new CreateConsentCommand(
+                "CUST-FB-2", "TPP-FB", Set.of("ReadBalances"), "Treasury", NOW.plusSeconds(600)));
+
+        Consent authorized = service.authorizeConsent(
+                new AuthorizeConsentCommand(granted.getConsentId(), Set.of("ACC-1"), true)).orElseThrow();
+        service.authorizeConsent(new AuthorizeConsentCommand(granted.getConsentId(), Set.of("ACC-1"), true));
+        service.authorizeConsent(new AuthorizeConsentCommand(masked.getConsentId(), Set.of("ACC-2")));
+
+        assertThat(authorized.isFullBalancesGranted()).isTrue();
+        assertThat(events).extracting(ConsentLifecycleEvent::eventType).containsExactly(
+                ConsentEventType.CREATED, ConsentEventType.CREATED, ConsentEventType.AUTHORIZED, ConsentEventType.AUTHORIZED);
+        assertThat(events.get(0).fullBalancesGranted()).as("created: never granted").isFalse();
+        assertThat(events.get(2).fullBalancesGranted()).as("authorized with the grant").isTrue();
+        assertThat(events.get(3).fullBalancesGranted()).as("authorized without the grant: masked").isFalse();
+    }
+
+    @Test
+    void shouldRejectFullBalancesWithoutReadBalancesAndLeaveTheConsentPending() {
+        List<ConsentLifecycleEvent> events = new java.util.ArrayList<>();
+        InMemoryStore store = new InMemoryStore();
+        ConsentManagementService service = new ConsentManagementService(store, events::add, OWNED, FIXED_CLOCK);
+        Consent consent = service.createConsent(new CreateConsentCommand(
+                "CUST-FB-3", "TPP-FB", Set.of("ReadAccounts"), "Treasury", NOW.plusSeconds(600)));
+
+        assertThatThrownBy(() -> service.authorizeConsent(
+                new AuthorizeConsentCommand(consent.getConsentId(), Set.of("ACC-1"), true)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("fullBalances requires the ReadBalances scope");
+        Consent stored = store.findById(consent.getConsentId()).orElseThrow();
+        assertThat(stored.getStatus()).isEqualTo(ConsentStatus.PENDING);
+        assertThat(stored.isFullBalancesGranted()).isFalse();
+        assertThat(events).extracting(ConsentLifecycleEvent::eventType).containsExactly(ConsentEventType.CREATED);
+    }
+
+    @Test
+    void shouldDefaultTheAuthorizeCommandToMaskedBalances() {
+        assertThat(new AuthorizeConsentCommand("CONSENT-1", Set.of("ACC-1")).fullBalances()).isFalse();
+        assertThat(AuthorizeConsentCommand.withoutAccounts("CONSENT-1").fullBalances()).isFalse();
+        assertThat(new AuthorizeConsentCommand("CONSENT-1", null, true).selectedAccountIds()).isEmpty();
+    }
+
+    @Test
     void shouldListConsentsByCustomer() {
         ConsentStore store = new InMemoryStore();
         ConsentManagementService service = new ConsentManagementService(store, NO_OP_EVENTS, OWNED, FIXED_CLOCK);

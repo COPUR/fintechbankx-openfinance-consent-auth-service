@@ -34,6 +34,19 @@ class ConsentLifecycleEventTest {
     }
 
     @Test
+    void shouldCarryThePersistedFullBalancesGrantAndDefaultToMasked() {
+        Consent granted = Consent.restore(
+                "CONSENT-9", "CUST-9", "TPP-9", Set.of("READBALANCES"), Set.of(), Set.of("ACC-1"), true, "Treasury",
+                CREATED, CREATED.plusSeconds(3600), ConsentStatus.AUTHORIZED, CREATED, null, null, 1L);
+        Consent masked = Consent.restore(
+                "CONSENT-10", "CUST-10", "TPP-10", Set.of("READBALANCES"), Set.of(), Set.of("ACC-1"), "Treasury",
+                CREATED, CREATED.plusSeconds(3600), ConsentStatus.AUTHORIZED, CREATED, null, null, 1L);
+
+        assertThat(ConsentLifecycleEvent.from(granted, ConsentEventType.AUTHORIZED, CREATED).fullBalancesGranted()).isTrue();
+        assertThat(ConsentLifecycleEvent.from(masked, ConsentEventType.AUTHORIZED, CREATED).fullBalancesGranted()).isFalse();
+    }
+
+    @Test
     void shouldDeriveTheSameEventIdForTheSameConsentTransitionAndVersion() {
         Consent consent = Consent.restore(
                 "CONSENT-8", "CUST-8", "TPP-8", Set.of("READACCOUNTS"), Set.of(), Set.of(), "PFM",

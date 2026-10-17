@@ -70,6 +70,8 @@ public class ConsentEventEnvelopeFactory {
         data.put("customerId", event.customerId());
         data.put("scopes", event.scopes());
         data.put("accountIds", event.accountIds());
+        // Always emitted; false (the default) means balances are masked.
+        data.put("fullBalancesGranted", event.fullBalancesGranted());
         data.put("purpose", event.purpose());
         data.put("status", event.status().name());
         data.put("expiresAt", iso(event.expiresAt()));

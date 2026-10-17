@@ -7,6 +7,9 @@
 #     the runtime role), and the runtime role has DML on every table and no DDL;
 #   - the backfill runs as its own role, with account bindings exported from
 #     MongoDB (db/backfill/export_mongo_bindings.py);
+#   - no migrated consent carries the full-balances grant, whatever the
+#     monolith's corporate entitlement was (decision 4), and every backfilled
+#     event publishes data.fullBalancesGranted false;
 #   - re-runs change nothing, newer monolith rows are merged, the service's own
 #     later writes are kept, equal-version-different-content and terminal-state
 #     conflicts fail the run without overwriting, Mongo sources that disagree
@@ -165,14 +168,14 @@ expect_failure() {
 initial_state_checks() {
   check "all consents copied with status and version" \
     "SELECT string_agg(consent_id || ':' || status || ':' || version, ',' ORDER BY consent_id) FROM consents" \
-    "CONS-AUTHORIZED:AUTHORIZED:1,CONS-EXPIRED:EXPIRED:2,CONS-PENDING:PENDING:0,CONS-REVOKED:REVOKED:2"
-  check "scopes copied" "SELECT count(*) FROM consent_scopes" "6"
+    "CONS-AUTHORIZED:AUTHORIZED:1,CONS-CORP-BLANK:AUTHORIZED:1,CONS-CORP-FULL:AUTHORIZED:1,CONS-CORP-RESTRICTED:AUTHORIZED:1,CONS-EXPIRED:EXPIRED:2,CONS-PENDING:PENDING:0,CONS-REVOKED:REVOKED:2"
+  check "scopes copied" "SELECT count(*) FROM consent_scopes" "12"
   check "account bindings come from the data services' MongoDB" \
     "SELECT string_agg(consent_id || '>' || account_id, ',' ORDER BY consent_id, account_id) FROM consent_accounts" \
-    "CONS-AUTHORIZED>ACC-100-1,CONS-AUTHORIZED>ACC-100-2,CONS-REVOKED>ACC-200-1"
+    "CONS-AUTHORIZED>ACC-100-1,CONS-AUTHORIZED>ACC-100-2,CONS-CORP-BLANK>ACC-400-1,CONS-CORP-FULL>ACC-400-2,CONS-CORP-RESTRICTED>ACC-400-3,CONS-REVOKED>ACC-200-1"
   check "a PENDING consent's binding is recorded as the request only, never as a grant" \
     "SELECT string_agg(consent_id || '>' || account_id, ',' ORDER BY consent_id, account_id) FROM consent_requested_accounts" \
-    "CONS-AUTHORIZED>ACC-100-1,CONS-AUTHORIZED>ACC-100-2,CONS-PENDING>ACC-100-1,CONS-REVOKED>ACC-200-1"
+    "CONS-AUTHORIZED>ACC-100-1,CONS-AUTHORIZED>ACC-100-2,CONS-CORP-BLANK>ACC-400-1,CONS-CORP-FULL>ACC-400-2,CONS-CORP-RESTRICTED>ACC-400-3,CONS-PENDING>ACC-100-1,CONS-REVOKED>ACC-200-1"
   check "the Created event of a PENDING consent publishes no accounts" \
     "SELECT (payload->'data'->'accountIds')::text FROM outbox_event WHERE event_id = md5('elms-consent-backfill:CONS-PENDING:PENDING')::uuid" \
     "[]"
@@ -186,7 +189,13 @@ initial_state_checks() {
     "SELECT secret_key || ':' || version_number FROM internal_system_secrets" "partner-api:1"
   check "one current-state event per consent on the aggregate topic, event type by status" \
     "SELECT string_agg(aggregate_id || '>' || topic || ':' || event_type, ',' ORDER BY aggregate_id) FROM outbox_event" \
-    "CONS-AUTHORIZED>evt.of.consent.v1:OpenFinance.Consent.Authorized.v1,CONS-EXPIRED>evt.of.consent.v1:OpenFinance.Consent.Expired.v1,CONS-PENDING>evt.of.consent.v1:OpenFinance.Consent.Created.v1,CONS-REVOKED>evt.of.consent.v1:OpenFinance.Consent.Revoked.v1"
+    "CONS-AUTHORIZED>evt.of.consent.v1:OpenFinance.Consent.Authorized.v1,CONS-CORP-BLANK>evt.of.consent.v1:OpenFinance.Consent.Authorized.v1,CONS-CORP-FULL>evt.of.consent.v1:OpenFinance.Consent.Authorized.v1,CONS-CORP-RESTRICTED>evt.of.consent.v1:OpenFinance.Consent.Authorized.v1,CONS-EXPIRED>evt.of.consent.v1:OpenFinance.Consent.Expired.v1,CONS-PENDING>evt.of.consent.v1:OpenFinance.Consent.Created.v1,CONS-REVOKED>evt.of.consent.v1:OpenFinance.Consent.Revoked.v1"
+  check "no migrated consent carries the full-balances grant, not even with a FULL entitlement" \
+    "SELECT string_agg(consent_id || ':' || full_balances_granted, ',' ORDER BY consent_id) FROM consents" \
+    "CONS-AUTHORIZED:false,CONS-CORP-BLANK:false,CONS-CORP-FULL:false,CONS-CORP-RESTRICTED:false,CONS-EXPIRED:false,CONS-PENDING:false,CONS-REVOKED:false"
+  check "every backfilled event publishes fullBalancesGranted false" \
+    "SELECT string_agg(aggregate_id || ':' || jsonb_typeof(payload->'data'->'fullBalancesGranted') || ':' || (payload->'data'->>'fullBalancesGranted'), ',' ORDER BY aggregate_id) FROM outbox_event" \
+    "CONS-AUTHORIZED:boolean:false,CONS-CORP-BLANK:boolean:false,CONS-CORP-FULL:boolean:false,CONS-CORP-RESTRICTED:boolean:false,CONS-EXPIRED:boolean:false,CONS-PENDING:boolean:false,CONS-REVOKED:boolean:false"
 }
 
 backfill 1 || fail "backfill run 1 exited non-zero"
@@ -210,7 +219,7 @@ echo "ok   consents beyond the 90-day topic retention reported"
 
 backfill 2 || fail "backfill run 2 exited non-zero"
 initial_state_checks
-check "second run enqueues nothing new" "SELECT count(*) FROM outbox_event" "4"
+check "second run enqueues nothing new" "SELECT count(*) FROM outbox_event" "7"
 
 echo "--- reconciliation on its own, twice (idempotent, stage kept)"
 as_roles "$root/db/backfill/reconcile.sh" "$target" > "$work/reconcile-a.log" 2>&1 || fail "standalone reconcile failed: $(tail -2 "$work/reconcile-a.log")"
@@ -239,7 +248,10 @@ check "changed consent merged" \
 check "new status gets exactly one new event at the new version, with the binding" \
   "SELECT topic || ':' || event_type || ':' || aggregate_version || ':' || (payload->'data'->'accountIds')::text FROM outbox_event WHERE event_id = md5('elms-consent-backfill:CONS-PENDING:AUTHORIZED')::uuid" \
   'evt.of.consent.v1:OpenFinance.Consent.Authorized.v1:1:["ACC-100-1"]'
-check "earlier event kept, total grows by one" "SELECT count(*) FROM outbox_event" "5"
+check "earlier event kept, total grows by one" "SELECT count(*) FROM outbox_event" "8"
+check "a consent authorized later in the monolith still migrates without the grant, and its event says so" \
+  "SELECT c.full_balances_granted || ':' || (o.payload->'data'->>'fullBalancesGranted') FROM consents c JOIN outbox_event o ON o.event_id = md5('elms-consent-backfill:CONS-PENDING:AUTHORIZED')::uuid WHERE c.consent_id = 'CONS-PENDING'" \
+  "false:false"
 check "code consumed in the monolith is consumed here" \
   "SELECT consumed::text FROM authorization_code_grants WHERE code = 'code-to-consume'" "true"
 check "session revoked in the monolith is revoked here" \
@@ -248,7 +260,7 @@ check "newer secret metadata merged" \
   "SELECT secret_hash || ':' || version_number FROM internal_system_secrets WHERE secret_key = 'partner-api'" "fixture-hash-v2:2"
 
 backfill 4 || fail "backfill run 4 exited non-zero"
-check "re-run after changes is idempotent" "SELECT count(*) FROM outbox_event" "5"
+check "re-run after changes is idempotent" "SELECT count(*) FROM outbox_event" "8"
 
 echo "--- the service revokes a consent after the flag flip (service ahead of the monolith)"
 as_roles psql -X -q -v ON_ERROR_STOP=1 -h "${PGHOST:-localhost}" -U "$runtime_role" -d "$dst_db" -c "UPDATE $schema.consents
@@ -273,7 +285,7 @@ psql_q -d "$src_db" -c "UPDATE consent_authorization.consents SET version = 3 WH
 expect_failure 7 "conflict-terminal-state-kept|CONS-AUTHORIZED"
 check "revoked consent never goes back to AUTHORIZED" \
   "SELECT status || ':' || version FROM consents WHERE consent_id = 'CONS-AUTHORIZED'" "REVOKED:2"
-check "conflicts enqueue no events" "SELECT count(*) FROM outbox_event" "5"
+check "conflicts enqueue no events" "SELECT count(*) FROM outbox_event" "8"
 
 echo "--- reconciliation on its own after conflicts: same findings every time"
 for attempt in a b; do

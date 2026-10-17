@@ -46,13 +46,14 @@ class ConsentOwnerOperations {
                 .toList();
     }
 
-    ResponseEntity<ConsentResponse> authorize(ConsentParty caller, String consentId, Set<String> selectedAccountIds) {
+    ResponseEntity<ConsentResponse> authorize(ConsentParty caller, String consentId, Set<String> selectedAccountIds,
+                                              boolean fullBalances) {
         Consent current = visible(consentId, caller);
         if (!current.isAuthorizableBy(caller)) {
             throw new ConsentAccessDeniedException(
                     "only the customer who owns the consent can authorize it, in the bank's own channel");
         }
-        return consents.authorizeConsent(new AuthorizeConsentCommand(consentId, selectedAccountIds))
+        return consents.authorizeConsent(new AuthorizeConsentCommand(consentId, selectedAccountIds, fullBalances))
                 .map(consent -> ResponseEntity.ok(ConsentResponse.from(consent, now())))
                 .orElseThrow(ConsentNotFoundException::new);
     }
