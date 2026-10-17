@@ -84,7 +84,7 @@ jobs:
           # A throwaway CI database that trusts its clients for this job only, so no credential is written here.
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
-          - 5432:5432
+          - 5432
         options: >-
           --health-cmd "pg_isready -U backfill"
           --health-interval 5s
@@ -94,7 +94,7 @@ jobs:
       mongo:
         image: mongo:7.0
         ports:
-          - 27017:27017
+          - 27017
         options: >-
           --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping: 1})'"
           --health-interval 5s
@@ -103,9 +103,14 @@ jobs:
     env:
       PGHOST: localhost
       PGUSER: backfill
-      MONGO_URI: mongodb://localhost:27017/
     steps:
       - uses: actions/checkout@v4
+      - name: Point the tests at this job's service ports
+        # The self-hosted runners share one Docker host, so each service gets a free host port.
+        run: |
+          echo "PGPORT=${{ job.services.postgres.ports['5432'] }}" >> "$GITHUB_ENV"
+          echo "MONGO_URI=mongodb://localhost:${{ job.services.mongo.ports['27017'] }}/" >> "$GITHUB_ENV"
+
       - name: Install the MongoDB driver used by db/backfill/export_mongo_bindings.py
         run: python3 -m pip install --user pymongo==4.10.1
       - name: Rehearse the consent data split (roles, Mongo bindings, re-runs, conflicts, reconciliation)

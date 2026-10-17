@@ -63,7 +63,7 @@ jobs:
           # A throwaway CI database that trusts its clients for this job only, so no credential is written here.
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
-          - 5432:5432
+          - 5432
         options: >-
           --health-cmd "pg_isready -U consent_test -d db_of_consent_authorization_test"
           --health-interval 5s
@@ -73,13 +73,17 @@ jobs:
       # PostgreSQL integration tests (Flyway, optimistic locking, single-use code
       # exchange under row locks, outbox) run against this database; in CI they
       # fail, not skip, when TEST_DB_URL is unset (PostgresTestDatabase).
-      TEST_DB_URL: jdbc:postgresql://localhost:5432/db_of_consent_authorization_test
       TEST_DB_USERNAME: consent_test
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Point the tests at this job's service ports
+        # The self-hosted runners share one Docker host, so each service gets a free host port.
+        run: |
+          echo "TEST_DB_URL=jdbc:postgresql://localhost:${{ job.services.postgres.ports['5432'] }}/db_of_consent_authorization_test" >> "$GITHUB_ENV"
 
       - name: Set up Java 23
         uses: actions/setup-java@v4
