@@ -11,7 +11,7 @@ Status: **Proposed**.
 | Context / service | `of` / `svc-of-consent-authorization` (slug `consent-authorization-service`) |
 | Capability | `consent_authorization` |
 | Slice | Consent lifecycle (create, authorize, revoke, expire); PKCE authorization code and token exchange; internal JWT lifecycle; system-secret metadata |
-| Owned data | `db_of_consent_authorization_<env>`, schema `sc_of_consent_authorization`, tables `consents`, `consent_scopes`, `consent_accounts`, `consent_requested_accounts`, `authorization_code_grants`, `internal_token_sessions`, `internal_system_secrets`, `outbox_event`, `dpop_proof_jti` |
+| Owned data | `db_of_consent_authorization_<env>`, schema `sc_of_consent_authorization`, tables `consents`, `consent_scopes`, `consent_accounts`, `consent_requested_accounts`, `consent_vrp_periodic_limits`, `authorization_code_grants`, `internal_token_sessions`, `internal_system_secrets`, `outbox_event`, `dpop_proof_jti` |
 | Events | Topic `evt.of.consent.v1`, one topic for the consent aggregate (ADR-019): record key `consentId`; UTF-8 headers `eventType` (`OpenFinance.Consent.{Created,Authorized,Revoked,Expired}.v1`), `eventId` and `correlationId`, plus `traceparent` and `x-fapi-interaction-id` when present (`api/asyncapi/svc-of-consent-authorization.yaml`) |
 | Callers | TPPs on `/open-finance/v1` (DPoP): only their own consents, never authorize. First-party channels on `/api/v1` (Bearer with `customer_id`): the customer authorizes and selects accounts. Allow-listed payment services: `GET /api/v1/consents/{consentId}` only |
 
@@ -36,6 +36,10 @@ Migrations are in `src/main/resources/db/migration`:
 - `V5` adds outbox failure handling.
 - `V6` adds `outbox_event.park_counted` so every park is counted once in `outbox_parked_events_total`.
 - `V7` adds the partial index `ix_consents_expiry_due` for the expiry sweep.
+- `V8` moves unpublished outbox rows to the aggregate topic `evt.of.consent.v1`.
+- `V9` adds `consents.full_balances_granted`.
+- `V10` adds the payment controls a participant declares at creation: the `vrp_*` and `bulk_*` columns of `consents` and the table `consent_vrp_periodic_limits`.
+- `V11` locks them: triggers refuse, for every role, an UPDATE that changes a `vrp_*` or `bulk_*` column, any UPDATE of a periodic limit, a DELETE of one while its consent exists, and an INSERT except with a VRP consent the same transaction inserted (`consents.created_xact_id`, set and kept by a trigger). It also refuses any change to a consent's `consent_id`, `customer_id` or `participant_id`, and TRUNCATE of `consents` or the limits. The functions resolve names in the service schema with `pg_temp` last. The runtime role has no DELETE on `consents`, only SELECT and INSERT on `consent_vrp_periodic_limits`, and can insert a consent only as PENDING with nothing authorised or revoked (trigger installed by `R__runtime_role_grants.sql`, which knows the role).
 - `R__runtime_role_grants.sql` grants the runtime role DML.
 
 The service never reads monolith tables, and the monolith must not read `sc_of_consent_authorization`.
@@ -78,6 +82,8 @@ MONGO_URI='<read-only mongo uri>' \
 Instead of `MONGO_URI` you can pass `BACKFILL_BINDINGS_CSV` with a file that `export_mongo_bindings.py` wrote. Without either, the run stops: consents would otherwise migrate with no account access.
 
 Corporate balances (`full_balances_granted`, V9): every migrated consent stays `false` (masked). Open-finance decision 4 gives full amounts only on the customer's explicit grant at authorization in this service; the monolith's stored corporate `entitlement` is not such a grant and is not read. A customer who wants full amounts on a migrated consent authorizes a new consent with the grant. `03_reconcile.sql` fails if a migrated consent or its backfilled event says otherwise (`full-balances-on-migrated-consent`, `event-full-balances-differs-from-consent`).
+
+Payment controls (V10: VRP control parameters `vrp_*` with `consent_vrp_periodic_limits`, bulk file declaration `bulk_*`): no migrated consent gets either. The participant declares them when it creates a consent in this service and the customer authorises them as declared; the monolith had neither, so all those columns stay NULL, `consent_vrp_periodic_limits` gets no rows (the backfill role has no grant on it), and the backfilled events carry neither `vrpControlParameters` nor `bulkFileDeclaration` (absent, not null). A migrated VRP or bulk consent therefore carries no declared limits or file in this service; when the mandate and bulk services start enforcing them, they decide how to treat such a consent (failing closed, not as "unlimited", is the safe reading). `03_reconcile.sql` fails if a migrated consent or a backfilled event says otherwise (`payment-controls-on-migrated-consent`, `event-payment-controls-on-migrated-consent`).
 
 1. A preflight check stops the run if V5 is missing or the role lacks its grants.
 2. The run exports the monolith tables in one `REPEATABLE READ READ ONLY` snapshot, then exports the Mongo bindings (ids are validated and must be at most 64 characters).

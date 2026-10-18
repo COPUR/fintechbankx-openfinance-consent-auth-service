@@ -7,7 +7,13 @@ import com.enterprise.openfinance.consentauthorization.domain.command.CreateCons
 import com.enterprise.openfinance.consentauthorization.domain.command.ExchangeAuthorizationCodeCommand;
 import com.enterprise.openfinance.consentauthorization.domain.event.ConsentEventType;
 import com.enterprise.openfinance.consentauthorization.domain.event.ConsentLifecycleEvent;
+import com.enterprise.openfinance.consentauthorization.domain.model.BulkFileDeclaration;
+import com.enterprise.openfinance.consentauthorization.domain.model.BulkFileType;
 import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpControlParameters;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpPeriodAlignment;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpPeriodType;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpPeriodicLimit;
 import com.enterprise.openfinance.consentauthorization.domain.model.ConsentStatus;
 import com.enterprise.openfinance.consentauthorization.domain.port.in.ConsentManagementUseCase;
 import com.enterprise.openfinance.consentauthorization.domain.port.in.PkceAuthorizationUseCase;
@@ -117,9 +123,11 @@ class ConsentDurabilityPostgresIntegrationTest {
     void cleanDatabase() {
         transactions = new TransactionTemplate(transactionManager);
         jdbc.execute("TRUNCATE TABLE " + SCHEMA + "outbox_event, " + SCHEMA + "authorization_code_grants, "
-                + SCHEMA + "consent_scopes, " + SCHEMA + "consent_accounts, " + SCHEMA + "consents, "
+                + SCHEMA + "consent_scopes, " + SCHEMA + "consent_accounts, "
                 + SCHEMA + "internal_token_sessions, " + SCHEMA + "internal_system_secrets, "
                 + SCHEMA + "dpop_proof_jti CASCADE");
+        // consents cannot be truncated (V11); deleting them cascades to their child rows.
+        jdbc.execute("DELETE FROM " + SCHEMA + "consents");
     }
 
     @Test
@@ -222,6 +230,94 @@ class ConsentDurabilityPostgresIntegrationTest {
     private Boolean fullBalancesColumn(String consentId) {
         return jdbc.queryForObject("select full_balances_granted from " + SCHEMA + "consents where consent_id = ?",
                 Boolean.class, consentId);
+    }
+
+    @Test
+    void persistsTheDeclaredPaymentControlsInTypedColumnsAndPublishesThemOnEveryFact() {
+        Instant expires = Instant.now().plus(30, ChronoUnit.DAYS).truncatedTo(ChronoUnit.MICROS);
+        VrpControlParameters vrp = new VrpControlParameters(new java.math.BigDecimal("500"), "AED", List.of(
+                new VrpPeriodicLimit(VrpPeriodType.MONTH, VrpPeriodAlignment.CALENDAR, new java.math.BigDecimal("2000")),
+                new VrpPeriodicLimit(VrpPeriodType.DAY, VrpPeriodAlignment.CONSENT, new java.math.BigDecimal("500"))),
+                expires.minus(20, ChronoUnit.DAYS), expires);
+        BulkFileDeclaration bulk = new BulkFileDeclaration(
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", BulkFileType.CSV, 3,
+                new java.math.BigDecimal("1250.5"), "AED");
+        Consent withVrp = consentManagement.createConsent(new CreateConsentCommand(
+                "CUST-PG-PC", "TPP-PG", Set.of("InitiateVRP"), Set.of(), "Sweeping", expires, vrp, null));
+        Consent withBulk = consentManagement.createConsent(new CreateConsentCommand(
+                "CUST-PG-PC", "TPP-PG", Set.of("InitiateBulkPayments"), Set.of(), "Payroll", expires, null, bulk));
+        consentManagement.authorizeConsent(new AuthorizeConsentCommand(withVrp.getConsentId(), Set.of("ACC-PC-1")));
+        consentManagement.revokeConsent(withVrp.getConsentId(), "customer request");
+
+        assertThat(jdbc.queryForMap("select vrp_maximum_individual_amount::text as max, vrp_currency, bulk_file_hash "
+                + "from " + SCHEMA + "consents where consent_id = ?", withVrp.getConsentId()))
+                .containsEntry("max", "500.0000").containsEntry("vrp_currency", "AED").containsEntry("bulk_file_hash", null);
+        assertThat(jdbc.queryForList("select period_type || '/' || period_alignment || '=' || amount::text from " + SCHEMA
+                + "consent_vrp_periodic_limits where consent_id = ? order by period_type", String.class, withVrp.getConsentId()))
+                .containsExactly("DAY/CONSENT=500.0000", "MONTH/CALENDAR=2000.0000");
+        assertThat(jdbc.queryForMap("select bulk_file_type, bulk_transaction_count, bulk_control_sum::text as sum, "
+                + "vrp_currency from " + SCHEMA + "consents where consent_id = ?", withBulk.getConsentId()))
+                .containsEntry("bulk_file_type", "CSV").containsEntry("bulk_transaction_count", 3)
+                .containsEntry("sum", "1250.5000").containsEntry("vrp_currency", null);
+
+        assertThat(consentStore.findById(withVrp.getConsentId()).orElseThrow().getVrpControlParameters()).contains(vrp);
+        assertThat(consentStore.findById(withBulk.getConsentId()).orElseThrow().getBulkFileDeclaration()).contains(bulk);
+        assertThat(jdbc.queryForList("select event_type || '=' || (payload->'data'->'vrpControlParameters'->>'maximumIndividualAmount')"
+                + " || ':' || (payload->'data'->'bulkFileDeclaration' is not null) from " + SCHEMA
+                + "outbox_event where aggregate_id = ? order by created_seq", String.class, withVrp.getConsentId()))
+                .containsExactly("OpenFinance.Consent.Created.v1=500.00:false", "OpenFinance.Consent.Authorized.v1=500.00:false",
+                        "OpenFinance.Consent.Revoked.v1=500.00:false");
+    }
+
+    @Test
+    void theDatabaseRefusesPartialOrCombinedPaymentControls() {
+        String insert = "insert into " + SCHEMA + "consents (consent_id, customer_id, participant_id, purpose, status, "
+                + "created_at, expires_at, %s) values ('%s', 'CUST-SQL', 'TPP-SQL', 'PFM', 'PENDING', now(), "
+                + "now() + interval '1 day', %s)";
+        String vrpColumns = "vrp_maximum_individual_amount, vrp_currency, vrp_valid_from, vrp_valid_to";
+        String vrpValues = "500, 'AED', now(), now() + interval '1 hour'";
+        String bulkColumns = "bulk_file_hash, bulk_file_type, bulk_transaction_count, bulk_control_sum, bulk_currency";
+        String bulkValues = "'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', 'CSV', 3, 10, 'AED'";
+
+        // A VRP consent and its limits are written in one transaction, as the service does (V11).
+        transactions.executeWithoutResult(status -> {
+            jdbc.update(insert.formatted(vrpColumns, "CONSENT-SQL-VRP", vrpValues));
+            jdbc.update("insert into " + SCHEMA + "consent_vrp_periodic_limits (consent_id, period_type, period_alignment, amount) "
+                    + "values ('CONSENT-SQL-VRP', 'MONTH', 'CALENDAR', 2000)");
+        });
+        jdbc.update(insert.formatted(bulkColumns, "CONSENT-SQL-BULK", bulkValues));
+        for (String[] invalid : new String[][] {
+                {"vrp_maximum_individual_amount, vrp_currency", "500, 'AED'"},
+                {"bulk_file_hash, bulk_file_type", "'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', 'CSV'"},
+                {vrpColumns + ", " + bulkColumns, vrpValues + ", " + bulkValues},
+                {vrpColumns, "0, 'AED', now(), now() + interval '1 hour'"},
+                {vrpColumns, "500, 'AED', now(), now() - interval '1 hour'"},
+                {bulkColumns, bulkValues.replace("'CSV', 3", "'CSV', 0")},
+                {bulkColumns, bulkValues.replace("'e3b0", "'E3B0")},
+                {bulkColumns, bulkValues.replace("'CSV'", "'XML'")}}) {
+            assertThatThrownBy(() -> jdbc.update(insert.formatted(invalid[0], "CONSENT-SQL-BAD", invalid[1])))
+                    .as(invalid[0] + " = " + invalid[1])
+                    .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        }
+        assertThatThrownBy(() -> transactions.executeWithoutResult(status -> {
+            jdbc.update(insert.formatted(vrpColumns, "CONSENT-SQL-VRP2", vrpValues));
+            for (String alignment : new String[] {"CALENDAR", "CONSENT"}) {
+                jdbc.update("insert into " + SCHEMA + "consent_vrp_periodic_limits (consent_id, period_type, "
+                        + "period_alignment, amount) values ('CONSENT-SQL-VRP2', 'MONTH', '" + alignment + "', 3000)");
+            }
+        }))
+                .as("one limit per period type")
+                .isInstanceOf(org.springframework.dao.DuplicateKeyException.class);
+        assertThatThrownBy(() -> jdbc.update("insert into " + SCHEMA + "consent_vrp_periodic_limits "
+                + "(consent_id, period_type, period_alignment, amount) values ('CONSENT-SQL-VRP', 'YEAR', 'CALENDAR', 9000)"))
+                .as("a limit added to an existing consent")
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class)
+                .hasMessageContaining("fixed from creation");
+
+        assertThat(consentStore.findById("CONSENT-SQL-VRP").orElseThrow().getVrpControlParameters().orElseThrow()
+                .periodicLimits()).extracting(limit -> limit.periodType().code()).containsExactly("Month");
+        assertThat(consentStore.findById("CONSENT-SQL-BULK").orElseThrow().getBulkFileDeclaration().orElseThrow()
+                .controlSum().toPlainString()).isEqualTo("10.00");
     }
 
     @Test

@@ -2,11 +2,14 @@ package com.enterprise.openfinance.consentauthorization.infrastructure.outbox;
 
 import com.enterprise.openfinance.consentauthorization.domain.event.ConsentEventType;
 import com.enterprise.openfinance.consentauthorization.domain.event.ConsentLifecycleEvent;
+import com.enterprise.openfinance.consentauthorization.domain.model.BulkFileDeclaration;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpControlParameters;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -15,6 +18,9 @@ import java.util.Map;
  * One topic per aggregate (ADR-019): every consent event goes to evt.of.consent.v1, keyed by
  * consentId, and is named by its eventType OpenFinance.Consent.&lt;Event&gt;.v1 (envelope and
  * record header). Ids and facts only; the revocation reason text is never published.
+ * The declared payment controls (vrpControlParameters, bulkFileDeclaration) are emitted
+ * only when the consent has them, never as null; amounts are strings at the currency's
+ * minor units, codes as published (Month, Calendar, PAIN.001).
  */
 public class ConsentEventEnvelopeFactory {
 
@@ -72,6 +78,13 @@ public class ConsentEventEnvelopeFactory {
         data.put("accountIds", event.accountIds());
         // Always emitted; false (the default) means balances are masked.
         data.put("fullBalancesGranted", event.fullBalancesGranted());
+        // Only when declared at creation; absent (not null) otherwise.
+        if (event.vrpControlParameters() != null) {
+            data.put("vrpControlParameters", vrpControlParameters(event.vrpControlParameters()));
+        }
+        if (event.bulkFileDeclaration() != null) {
+            data.put("bulkFileDeclaration", bulkFileDeclaration(event.bulkFileDeclaration()));
+        }
         data.put("purpose", event.purpose());
         data.put("status", event.status().name());
         data.put("expiresAt", iso(event.expiresAt()));
@@ -79,6 +92,33 @@ public class ConsentEventEnvelopeFactory {
         data.put("authorizedAt", iso(event.authorizedAt()));
         data.put("revokedAt", iso(event.revokedAt()));
         return data;
+    }
+
+    private static Map<String, Object> vrpControlParameters(VrpControlParameters vrp) {
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        parameters.put("maximumIndividualAmount", vrp.maximumIndividualAmount().toPlainString());
+        parameters.put("currency", vrp.currency());
+        List<Map<String, Object>> limits = vrp.periodicLimits().stream().map(limit -> {
+            Map<String, Object> periodic = new LinkedHashMap<>();
+            periodic.put("periodType", limit.periodType().code());
+            periodic.put("periodAlignment", limit.periodAlignment().code());
+            periodic.put("amount", limit.amount().toPlainString());
+            return periodic;
+        }).toList();
+        parameters.put("periodicLimits", limits);
+        parameters.put("validFrom", iso(vrp.validFrom()));
+        parameters.put("validTo", iso(vrp.validTo()));
+        return parameters;
+    }
+
+    private static Map<String, Object> bulkFileDeclaration(BulkFileDeclaration bulk) {
+        Map<String, Object> declaration = new LinkedHashMap<>();
+        declaration.put("fileHash", bulk.fileHash());
+        declaration.put("fileType", bulk.fileType().code());
+        declaration.put("transactionCount", bulk.transactionCount());
+        declaration.put("controlSum", bulk.controlSum().toPlainString());
+        declaration.put("currency", bulk.currency());
+        return declaration;
     }
 
     private static String iso(Instant instant) {

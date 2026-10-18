@@ -2,13 +2,21 @@ package com.enterprise.openfinance.consentauthorization.infrastructure.outbox;
 
 import com.enterprise.openfinance.consentauthorization.domain.event.ConsentEventType;
 import com.enterprise.openfinance.consentauthorization.domain.event.ConsentLifecycleEvent;
+import com.enterprise.openfinance.consentauthorization.domain.model.BulkFileDeclaration;
+import com.enterprise.openfinance.consentauthorization.domain.model.BulkFileType;
 import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
 import com.enterprise.openfinance.consentauthorization.domain.model.ConsentStatus;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpControlParameters;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpPeriodAlignment;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpPeriodType;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpPeriodicLimit;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -92,5 +100,58 @@ class ConsentEventEnvelopeFactoryTest {
             assertThat(data.path("fullBalancesGranted").isBoolean()).as(type.name()).isTrue();
             assertThat(data.path("fullBalancesGranted").asBoolean()).as(type.name()).isTrue();
         }
+    }
+
+    @Test
+    void shouldPublishTheVrpControlParametersAsDeclaredOnEveryEventType() throws Exception {
+        VrpControlParameters vrp = new VrpControlParameters(new BigDecimal("500"), "AED", List.of(
+                new VrpPeriodicLimit(VrpPeriodType.MONTH, VrpPeriodAlignment.CALENDAR, new BigDecimal("2000")),
+                new VrpPeriodicLimit(VrpPeriodType.HALF_YEAR, VrpPeriodAlignment.CONSENT, new BigDecimal("9000.5"))),
+                CREATED.plusSeconds(60), CREATED.plusSeconds(86_400));
+        Consent consent = Consent.restore("CONSENT-45", "CUST-45", "TPP-45", Set.of("INITIATEVRP"), Set.of(), Set.of("ACC-1"),
+                false, vrp, null, "Sweeping", CREATED, CREATED.plusSeconds(86_400), ConsentStatus.AUTHORIZED,
+                CREATED.plusSeconds(10), null, null, 1L);
+
+        for (ConsentEventType type : ConsentEventType.values()) {
+            JsonNode data = json.readTree(factory.toOutboxRow(ConsentLifecycleEvent.from(consent, type, CREATED), "corr", null)
+                    .getPayload()).path("data");
+            assertThat(data.path("vrpControlParameters").toString()).as(type.name()).isEqualTo(
+                    "{\"maximumIndividualAmount\":\"500.00\",\"currency\":\"AED\",\"periodicLimits\":["
+                            + "{\"periodType\":\"Month\",\"periodAlignment\":\"Calendar\",\"amount\":\"2000.00\"},"
+                            + "{\"periodType\":\"Half-year\",\"periodAlignment\":\"Consent\",\"amount\":\"9000.50\"}],"
+                            + "\"validFrom\":\"2026-03-01T08:01:00Z\",\"validTo\":\"2026-03-02T08:00:00Z\"}");
+            assertThat(data.has("bulkFileDeclaration")).as(type.name() + ": absent, not null").isFalse();
+        }
+    }
+
+    @Test
+    void shouldPublishTheBulkFileDeclarationAsDeclared() throws Exception {
+        BulkFileDeclaration bulk = new BulkFileDeclaration(
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", BulkFileType.PAIN_001, 3,
+                new BigDecimal("1250.5"), "AED");
+        Consent consent = Consent.restore("CONSENT-46", "CUST-46", "TPP-46", Set.of("INITIATEBULKPAYMENTS"), Set.of(), Set.of(),
+                false, null, bulk, "Payroll", CREATED, CREATED.plusSeconds(86_400), ConsentStatus.PENDING, null, null, null, 0L);
+
+        JsonNode data = json.readTree(factory.toOutboxRow(ConsentLifecycleEvent.from(consent, ConsentEventType.CREATED, CREATED),
+                "corr", null).getPayload()).path("data");
+
+        assertThat(data.path("bulkFileDeclaration").toString()).isEqualTo(
+                "{\"fileHash\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"fileType\":\"PAIN.001\","
+                        + "\"transactionCount\":3,\"controlSum\":\"1250.50\",\"currency\":\"AED\"}");
+        assertThat(data.has("vrpControlParameters")).as("absent, not null").isFalse();
+    }
+
+    @Test
+    void shouldOmitBothKeysForAConsentWithoutThem() throws Exception {
+        Consent consent = Consent.restore("CONSENT-47", "CUST-47", "TPP-47", Set.of("READACCOUNTS"), Set.of(), Set.of(), "PFM",
+                CREATED, CREATED.plusSeconds(600), ConsentStatus.PENDING, null, null, null, 0L);
+
+        String payload = factory.toOutboxRow(ConsentLifecycleEvent.from(consent, ConsentEventType.CREATED, CREATED), "corr", null)
+                .getPayload();
+
+        JsonNode data = json.readTree(payload).path("data");
+        assertThat(data.has("vrpControlParameters")).isFalse();
+        assertThat(data.has("bulkFileDeclaration")).isFalse();
+        assertThat(payload).doesNotContain("vrpControlParameters").doesNotContain("bulkFileDeclaration");
     }
 }

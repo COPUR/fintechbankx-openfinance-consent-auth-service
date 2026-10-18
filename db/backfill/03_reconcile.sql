@@ -120,6 +120,23 @@ SELECT kind, problem, id FROM (
        AND o.payload->'data'->'fullBalancesGranted' IS DISTINCT FROM to_jsonb(c.full_balances_granted)
        AND EXISTS (SELECT 1 FROM classified k WHERE k.consent_id = o.aggregate_id AND k.class = 'equal')
     UNION ALL
+    -- "PSU authorises both": VRP control parameters and bulk file declarations exist only
+    -- for consents a participant created in this service; a migrated consent has neither,
+    -- and neither does its backfilled event (absent keys, not null).
+    SELECT 6, 'fail', 'payment-controls-on-migrated-consent', k.consent_id
+      FROM classified k
+      JOIN consents c ON c.consent_id = k.consent_id
+     WHERE k.class = 'equal'
+       AND (c.vrp_maximum_individual_amount IS NOT NULL OR c.vrp_currency IS NOT NULL
+            OR c.vrp_valid_from IS NOT NULL OR c.vrp_valid_to IS NOT NULL
+            OR c.bulk_file_hash IS NOT NULL OR c.bulk_file_type IS NOT NULL OR c.bulk_transaction_count IS NOT NULL
+            OR c.bulk_control_sum IS NOT NULL OR c.bulk_currency IS NOT NULL)
+    UNION ALL
+    SELECT 6, 'fail', 'event-payment-controls-on-migrated-consent', o.aggregate_id
+      FROM outbox_event o
+     WHERE o.correlation_id LIKE 'backfill:%'
+       AND (o.payload->'data' ? 'vrpControlParameters' OR o.payload->'data' ? 'bulkFileDeclaration')
+    UNION ALL
     SELECT 7, 'info', 'binding-for-unknown-consent', b.consent_id
       FROM (SELECT DISTINCT consent_id FROM backfill_stage.consent_account_bindings) b
      WHERE NOT EXISTS (SELECT 1 FROM backfill_stage.consents s WHERE s.consent_id = b.consent_id)

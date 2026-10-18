@@ -1,7 +1,9 @@
 package com.enterprise.openfinance.consentauthorization.domain.event;
 
+import com.enterprise.openfinance.consentauthorization.domain.model.BulkFileDeclaration;
 import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
 import com.enterprise.openfinance.consentauthorization.domain.model.ConsentStatus;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpControlParameters;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -15,7 +17,9 @@ import java.util.UUID;
  * {@code accountIds} are the accounts the PSU selected when authorizing (never the
  * TPP's request); empty means no account access. {@code fullBalancesGranted} is
  * true only when the PSU explicitly allowed full balance amounts when authorizing;
- * false means balances are masked.
+ * false means balances are masked. {@code vrpControlParameters} and
+ * {@code bulkFileDeclaration} are what the TPP declared at creation, unchanged on every
+ * later fact; null when the consent has none (then they are not published at all).
  */
 public record ConsentLifecycleEvent(
         UUID eventId,
@@ -26,6 +30,8 @@ public record ConsentLifecycleEvent(
         List<String> scopes,
         List<String> accountIds,
         boolean fullBalancesGranted,
+        VrpControlParameters vrpControlParameters,
+        BulkFileDeclaration bulkFileDeclaration,
         String purpose,
         ConsentStatus status,
         Instant createdAt,
@@ -52,6 +58,8 @@ public record ConsentLifecycleEvent(
                 List.copyOf(consent.getScopes()),
                 List.copyOf(consent.getAccountIds()),
                 consent.isFullBalancesGranted(),
+                consent.getVrpControlParameters().orElse(null),
+                consent.getBulkFileDeclaration().orElse(null),
                 consent.getPurpose(),
                 consent.getStatus(),
                 consent.getCreatedAt(),

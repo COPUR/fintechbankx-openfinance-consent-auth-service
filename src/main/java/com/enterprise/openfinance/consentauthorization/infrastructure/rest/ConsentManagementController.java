@@ -72,7 +72,9 @@ public class ConsentManagementController {
                 normalizeScopes(request.scopes()),
                 request.accountIds(),
                 request.purpose(),
-                request.expiresAt()
+                request.expiresAt(),
+                request.vrpControlParameters() == null ? null : request.vrpControlParameters().toDomain(),
+                request.bulkFileDeclaration() == null ? null : request.bulkFileDeclaration().toDomain()
         );
 
         Consent consent = consentManagementUseCase.createConsent(command);

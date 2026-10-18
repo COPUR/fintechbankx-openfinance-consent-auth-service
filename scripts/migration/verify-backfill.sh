@@ -10,6 +10,8 @@
 #   - no migrated consent carries the full-balances grant, whatever the
 #     monolith's corporate entitlement was (decision 4), and every backfilled
 #     event publishes data.fullBalancesGranted false;
+#   - no migrated consent declares VRP control parameters or a bulk file (V10),
+#     and no backfilled event carries either key;
 #   - re-runs change nothing, newer monolith rows are merged, the service's own
 #     later writes are kept, equal-version-different-content and terminal-state
 #     conflicts fail the run without overwriting, Mongo sources that disagree
@@ -129,12 +131,23 @@ check "every table is owned by the migration role" \
 check "runtime role has DML on every service table" \
   "SELECT count(*) FROM pg_tables WHERE schemaname = '$schema'
      AND NOT has_table_privilege('$runtime_role', schemaname || '.' || tablename, 'SELECT, INSERT, UPDATE, DELETE')" "0"
+check "runtime role cannot delete consents" \
+  "SELECT has_table_privilege('$runtime_role', '$schema.consents', 'DELETE')::text" "false"
+check "runtime role cannot change or remove declared periodic limits" \
+  "SELECT (has_table_privilege('$runtime_role', '$schema.consent_vrp_periodic_limits', 'UPDATE')
+        OR has_table_privilege('$runtime_role', '$schema.consent_vrp_periodic_limits', 'DELETE'))::text" "false"
 check "runtime role cannot create objects in the schema" \
   "SELECT has_schema_privilege('$runtime_role', '$schema', 'CREATE')::text" "false"
 if as_roles psql -X -q -h "${PGHOST:-localhost}" -U "$runtime_role" -d "$dst_db" -c "CREATE TABLE $schema.not_allowed (id int)" 2>/dev/null; then
   fail "runtime role could create a table"
 fi
 echo "ok   runtime role DDL refused"
+if as_roles psql -X -q -v ON_ERROR_STOP=1 -h "${PGHOST:-localhost}" -U "$runtime_role" -d "$dst_db" -c \
+     "INSERT INTO $schema.consents (consent_id, customer_id, participant_id, purpose, status, created_at, expires_at, authorized_at)
+      VALUES ('CONS-PLANTED', 'CUST-X', 'TPP-X', 'x', 'AUTHORIZED', now(), now() + interval '1 day', now())" 2>/dev/null; then
+  fail "runtime role could insert an authorised consent"
+fi
+echo "ok   runtime role cannot insert a consent past PENDING"
 as_roles psql -X -q -v ON_ERROR_STOP=1 -h "${PGHOST:-localhost}" -U "$runtime_role" -d "$dst_db" \
   -c "INSERT INTO $schema.dpop_proof_jti VALUES ('rehearsal', now())" -c "DELETE FROM $schema.dpop_proof_jti"
 echo "ok   runtime role DML works"
@@ -196,6 +209,11 @@ initial_state_checks() {
   check "every backfilled event publishes fullBalancesGranted false" \
     "SELECT string_agg(aggregate_id || ':' || jsonb_typeof(payload->'data'->'fullBalancesGranted') || ':' || (payload->'data'->>'fullBalancesGranted'), ',' ORDER BY aggregate_id) FROM outbox_event" \
     "CONS-AUTHORIZED:boolean:false,CONS-CORP-BLANK:boolean:false,CONS-CORP-FULL:boolean:false,CONS-CORP-RESTRICTED:boolean:false,CONS-EXPIRED:boolean:false,CONS-PENDING:boolean:false,CONS-REVOKED:boolean:false"
+  check "no migrated consent declares VRP control parameters or a bulk file" \
+    "SELECT count(*) FROM consents WHERE vrp_maximum_individual_amount IS NOT NULL OR bulk_file_hash IS NOT NULL" "0"
+  check "no migrated consent has VRP periodic limits" "SELECT count(*) FROM consent_vrp_periodic_limits" "0"
+  check "no backfilled event carries vrpControlParameters or bulkFileDeclaration" \
+    "SELECT count(*) FROM outbox_event WHERE payload->'data' ? 'vrpControlParameters' OR payload->'data' ? 'bulkFileDeclaration'" "0"
 }
 
 backfill 1 || fail "backfill run 1 exited non-zero"

@@ -29,6 +29,12 @@
 --                     such a grant, so it is not carried. A published true could not
 --                     be withdrawn; a migrated consent the customer wants unmasked is
 --                     authorized again with the grant.
+--   payment controls  none for every migrated consent: the vrp_* and bulk_* columns stay
+--                     NULL and consent_vrp_periodic_limits gets no rows (V10; nothing
+--                     here writes them, and this role has no grant on that table). They
+--                     are declared by the participant when it creates a consent in this
+--                     service and authorised by the customer as declared; the monolith
+--                     had neither, and the backfilled events carry neither key.
 --   codes             only unexpired codes are staged; unconsumed ones are
 --                     inserted, and a code consumed in the monolith is marked
 --                     consumed here. A consumed code is never made usable again.

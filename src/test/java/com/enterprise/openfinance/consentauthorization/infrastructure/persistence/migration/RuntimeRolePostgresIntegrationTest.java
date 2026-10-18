@@ -119,6 +119,120 @@ class RuntimeRolePostgresIntegrationTest {
     }
 
     @Test
+    void declaredPaymentControlsCannotBeChangedByTheRuntimeRole() throws SQLException {
+        Map<String, String> env = Map.of("DB_URL", databaseUrl, "FLYWAY_USER", OWNER, "FLYWAY_PASSWORD", OWNER_SECRET,
+                "DB_RUNTIME_ROLE", RUNTIME, "FINTECHBANKX_TLS_ENFORCE", NO_TLS);
+        DatabaseMigrationCommand.migrate(env::get);
+
+        try (Connection runtime = DriverManager.getConnection(databaseUrl, RUNTIME, RUNTIME_SECRET);
+             Statement sql = runtime.createStatement()) {
+            sql.execute("SET search_path = " + SCHEMA);
+            // As the service writes them: the VRP consent and its limits in one transaction.
+            runtime.setAutoCommit(false);
+            sql.execute("INSERT INTO consents (consent_id, customer_id, participant_id, purpose, status, created_at, expires_at, "
+                    + "vrp_maximum_individual_amount, vrp_currency, vrp_valid_from, vrp_valid_to) "
+                    + "VALUES ('CONSENT-VRP', 'CUST-RT', 'TPP-RT', 'VRP', 'PENDING', now(), now() + interval '30 days', "
+                    + "100.00, 'AED', now(), now() + interval '30 days')");
+            sql.execute("INSERT INTO consent_vrp_periodic_limits (consent_id, period_type, period_alignment, amount) "
+                    + "VALUES ('CONSENT-VRP', 'MONTH', 'CALENDAR', 500.00)");
+            runtime.commit();
+            runtime.setAutoCommit(true);
+
+            sql.execute("UPDATE consents SET status = 'AUTHORIZED', authorized_at = now() WHERE consent_id = 'CONSENT-VRP'");
+            assertThatThrownBy(() -> sql.execute(
+                    "UPDATE consents SET vrp_maximum_individual_amount = 100000.00 WHERE consent_id = 'CONSENT-VRP'"))
+                    .as("raising the maximum per payment")
+                    .isInstanceOf(SQLException.class).hasMessageContaining("fixed from creation");
+            assertThatThrownBy(() -> sql.execute(
+                    "UPDATE consents SET vrp_valid_to = now() + interval '300 days' WHERE consent_id = 'CONSENT-VRP'"))
+                    .as("extending the validity")
+                    .isInstanceOf(SQLException.class).hasMessageContaining("fixed from creation");
+            assertThatThrownBy(() -> sql.execute(
+                    "UPDATE consent_vrp_periodic_limits SET amount = 999999.00 WHERE consent_id = 'CONSENT-VRP'"))
+                    .isInstanceOf(SQLException.class).hasMessageContaining("permission denied");
+            assertThatThrownBy(() -> sql.execute("DELETE FROM consent_vrp_periodic_limits WHERE consent_id = 'CONSENT-VRP'"))
+                    .isInstanceOf(SQLException.class).hasMessageContaining("permission denied");
+            assertThatThrownBy(() -> sql.execute("INSERT INTO consent_vrp_periodic_limits (consent_id, period_type, "
+                    + "period_alignment, amount) VALUES ('CONSENT-VRP', 'YEAR', 'CALENDAR', 9000.00)"))
+                    .as("adding a limit to an existing consent")
+                    .isInstanceOf(SQLException.class).hasMessageContaining("fixed from creation");
+            assertThatThrownBy(() -> sql.execute("DELETE FROM consents WHERE consent_id = 'CONSENT-VRP'"))
+                    .as("deleting the consent to re-insert it with other controls")
+                    .isInstanceOf(SQLException.class).hasMessageContaining("permission denied");
+
+            // Planting a consent that is already authorised (with any controls) and has no event.
+            for (String planted : new String[] {
+                    "'AUTHORIZED', now(), NULL", "'PENDING', now(), NULL", "'REVOKED', NULL, now()"}) {
+                assertThatThrownBy(() -> sql.execute("INSERT INTO consents (consent_id, customer_id, participant_id, purpose, "
+                        + "status, authorized_at, revoked_at, created_at, expires_at, bulk_file_hash, bulk_file_type, "
+                        + "bulk_transaction_count, bulk_control_sum, bulk_currency) VALUES ('CONSENT-PLANTED', 'CUST-RT', "
+                        + "'TPP-RT', 'Bulk', " + planted + ", now(), now() + interval '1 day', repeat('c', 64), 'CSV', "
+                        + "99999, 99999999.00, 'AED')"))
+                        .as(planted)
+                        .isInstanceOf(SQLException.class).hasMessageContaining("must be created PENDING");
+            }
+
+            // Touching the consent row in the same transaction does not make it "new" again.
+            runtime.setAutoCommit(false);
+            sql.execute("UPDATE consents SET status = status WHERE consent_id = 'CONSENT-VRP'");
+            assertThatThrownBy(() -> sql.execute("INSERT INTO consent_vrp_periodic_limits (consent_id, period_type, "
+                    + "period_alignment, amount) VALUES ('CONSENT-VRP', 'YEAR', 'CALENDAR', 9000.00)"))
+                    .as("adding a limit after updating the consent in the same transaction")
+                    .isInstanceOf(SQLException.class).hasMessageContaining("fixed from creation");
+            runtime.rollback();
+
+            // A temporary table named consents does not stand in for the real one.
+            sql.execute("CREATE TEMP TABLE consents (consent_id VARCHAR(80), vrp_maximum_individual_amount NUMERIC, "
+                    + "created_xact_id xid8)");
+            sql.execute("INSERT INTO pg_temp.consents VALUES ('CONSENT-VRP', 1, pg_current_xact_id())");
+            assertThatThrownBy(() -> sql.execute("INSERT INTO " + SCHEMA + ".consent_vrp_periodic_limits (consent_id, "
+                    + "period_type, period_alignment, amount) VALUES ('CONSENT-VRP', 'YEAR', 'CALENDAR', 9000.00)"))
+                    .as("a limit checked against a temporary consents table")
+                    .isInstanceOf(SQLException.class).hasMessageContaining("fixed from creation");
+            runtime.rollback();
+            runtime.setAutoCommit(true);
+
+            sql.execute("INSERT INTO consents (consent_id, customer_id, participant_id, purpose, status, created_at, expires_at, "
+                    + "bulk_file_hash, bulk_file_type, bulk_transaction_count, bulk_control_sum, bulk_currency) "
+                    + "VALUES ('CONSENT-BULK', 'CUST-RT', 'TPP-RT', 'Bulk', 'PENDING', now(), now() + interval '1 day', "
+                    + "repeat('a', 64), 'CSV', 3, 300.00, 'AED')");
+            assertThatThrownBy(() -> sql.execute(
+                    "UPDATE consents SET bulk_file_hash = repeat('b', 64) WHERE consent_id = 'CONSENT-BULK'"))
+                    .as("swapping the bulk file hash")
+                    .isInstanceOf(SQLException.class).hasMessageContaining("fixed from creation");
+            // Renaming a consent (no child rows, so no foreign key stops it) so a new one can take its id and other controls.
+            assertThatThrownBy(() -> sql.execute(
+                    "UPDATE consents SET consent_id = 'CONSENT-BULK-OLD', status = 'REVOKED' WHERE consent_id = 'CONSENT-BULK'"))
+                    .as("renaming a consent")
+                    .isInstanceOf(SQLException.class).hasMessageContaining("never change");
+            for (String keyChange : new String[] {"customer_id = 'CUST-OTHER'", "participant_id = 'TPP-OTHER'"}) {
+                assertThatThrownBy(() -> sql.execute("UPDATE consents SET " + keyChange + " WHERE consent_id = 'CONSENT-BULK'"))
+                        .as(keyChange)
+                        .isInstanceOf(SQLException.class).hasMessageContaining("never change");
+            }
+        }
+        // Not even the owner (migration) role can change them; deleting the whole consent still cascades.
+        try (Connection owner = DriverManager.getConnection(databaseUrl, OWNER, OWNER_SECRET);
+             Statement sql = owner.createStatement()) {
+            sql.execute("SET search_path = " + SCHEMA);
+            assertThatThrownBy(() -> sql.execute(
+                    "UPDATE consent_vrp_periodic_limits SET amount = 999999.00 WHERE consent_id = 'CONSENT-VRP'"))
+                    .isInstanceOf(SQLException.class).hasMessageContaining("fixed from creation");
+            assertThatThrownBy(() -> sql.execute("DELETE FROM consent_vrp_periodic_limits WHERE consent_id = 'CONSENT-VRP'"))
+                    .isInstanceOf(SQLException.class).hasMessageContaining("fixed from creation");
+            for (String table : new String[] {"consent_vrp_periodic_limits", "consents CASCADE"}) {
+                assertThatThrownBy(() -> sql.execute("TRUNCATE TABLE " + table))
+                        .as("TRUNCATE " + table)
+                        .isInstanceOf(SQLException.class).hasMessageContaining("TRUNCATE of");
+            }
+            sql.execute("DELETE FROM consents WHERE consent_id = 'CONSENT-VRP'");
+            ResultSet left = sql.executeQuery("SELECT count(*) FROM consent_vrp_periodic_limits WHERE consent_id = 'CONSENT-VRP'");
+            left.next();
+            assertThat(left.getInt(1)).isZero();
+        }
+    }
+
+    @Test
     void migrationFailsLoudlyWhenTheRuntimeRoleIsMissing() throws SQLException {
         String otherDatabase = DATABASE + "_x";
         try (Connection admin = admin(adminUrl); Statement sql = admin.createStatement()) {

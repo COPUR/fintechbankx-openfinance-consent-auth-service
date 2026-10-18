@@ -4,8 +4,14 @@ import com.enterprise.openfinance.consentauthorization.domain.command.AuthorizeC
 import com.enterprise.openfinance.consentauthorization.domain.command.AuthorizeWithPkceCommand;
 import com.enterprise.openfinance.consentauthorization.domain.command.CreateConsentCommand;
 import com.enterprise.openfinance.consentauthorization.domain.command.ExchangeAuthorizationCodeCommand;
+import com.enterprise.openfinance.consentauthorization.domain.model.BulkFileDeclaration;
+import com.enterprise.openfinance.consentauthorization.domain.model.BulkFileType;
 import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
 import com.enterprise.openfinance.consentauthorization.domain.model.ConsentStatus;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpControlParameters;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpPeriodAlignment;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpPeriodType;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpPeriodicLimit;
 import com.enterprise.openfinance.consentauthorization.domain.port.in.ConsentManagementUseCase;
 import com.enterprise.openfinance.consentauthorization.domain.port.in.PkceAuthorizationUseCase;
 import com.enterprise.openfinance.consentauthorization.domain.port.out.AuthorizationCodeStore;
@@ -22,6 +28,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -85,6 +92,50 @@ class ConsentPersistenceH2IntegrationTest {
         Consent reloaded = consentStore.findById(created.getConsentId()).orElseThrow();
         assertThat(reloaded.isFullBalancesGranted()).isTrue();
         assertThat(reloaded.getVersion()).isEqualTo(1L);
+    }
+
+    @Test
+    void theDeclaredPaymentControlsSurviveReloadsAuthorizationAndRevocation() {
+        Instant expires = Instant.now().plus(30, ChronoUnit.DAYS).truncatedTo(ChronoUnit.MILLIS);
+        VrpControlParameters vrp = new VrpControlParameters(new BigDecimal("1.250"), "KWD", List.of(
+                new VrpPeriodicLimit(VrpPeriodType.YEAR, VrpPeriodAlignment.CALENDAR, new BigDecimal("900")),
+                new VrpPeriodicLimit(VrpPeriodType.WEEK, VrpPeriodAlignment.CONSENT, new BigDecimal("25.5"))),
+                expires.minus(20, ChronoUnit.DAYS), expires.minus(1, ChronoUnit.DAYS));
+        BulkFileDeclaration bulk = new BulkFileDeclaration(
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", BulkFileType.JSON, 12,
+                new BigDecimal("1000000.01"), "AED");
+        Consent withVrp = consents.createConsent(new CreateConsentCommand(
+                "CUST-H2-PC", "TPP-H2", Set.of("InitiateVRP"), Set.of(), "Sweeping", expires, vrp, null));
+        Consent withBulk = consents.createConsent(new CreateConsentCommand(
+                "CUST-H2-PC", "TPP-H2", Set.of("InitiateBulkPayments"), Set.of(), "Payroll", expires, null, bulk));
+        Consent without = consents.createConsent(new CreateConsentCommand(
+                "CUST-H2-PC", "TPP-H2", Set.of("InitiatePayments"), "Payments", expires));
+
+        assertThat(consentStore.findById(withVrp.getConsentId()).orElseThrow().getVrpControlParameters()).contains(vrp);
+        consents.authorizeConsent(new AuthorizeConsentCommand(withVrp.getConsentId(), Set.of("ACC-H2")));
+        consents.authorizeConsent(new AuthorizeConsentCommand(withBulk.getConsentId(), Set.of("ACC-H2")));
+        consents.revokeConsent(withVrp.getConsentId(), "customer request");
+
+        Consent vrpReloaded = consentStore.findById(withVrp.getConsentId()).orElseThrow();
+        assertThat(vrpReloaded.getStatus()).isEqualTo(ConsentStatus.REVOKED);
+        assertThat(vrpReloaded.getVrpControlParameters()).contains(vrp);
+        assertThat(vrpReloaded.getVrpControlParameters().orElseThrow().maximumIndividualAmount().toPlainString()).isEqualTo("1.250");
+        assertThat(vrpReloaded.getBulkFileDeclaration()).isEmpty();
+        Consent bulkReloaded = consentStore.findById(withBulk.getConsentId()).orElseThrow();
+        assertThat(bulkReloaded.getBulkFileDeclaration()).contains(bulk);
+        assertThat(bulkReloaded.getVrpControlParameters()).isEmpty();
+        Consent withoutReloaded = consentStore.findById(without.getConsentId()).orElseThrow();
+        assertThat(withoutReloaded.getVrpControlParameters()).isEmpty();
+        assertThat(withoutReloaded.getBulkFileDeclaration()).isEmpty();
+
+        List<String> vrpPayloads = outbox.findAll().stream()
+                .filter(row -> row.getAggregateId().equals(withVrp.getConsentId()))
+                .map(OutboxEventJpaEntity::getPayload)
+                .toList();
+        assertThat(vrpPayloads).hasSize(3).allSatisfy(payload -> assertThat(payload)
+                .contains("\"maximumIndividualAmount\":\"1.250\"")
+                .contains("{\"periodType\":\"Week\",\"periodAlignment\":\"Consent\",\"amount\":\"25.500\"}")
+                .doesNotContain("bulkFileDeclaration"));
     }
 
     @Test

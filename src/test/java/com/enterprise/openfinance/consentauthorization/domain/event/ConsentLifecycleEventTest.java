@@ -1,10 +1,18 @@
 package com.enterprise.openfinance.consentauthorization.domain.event;
 
+import com.enterprise.openfinance.consentauthorization.domain.model.BulkFileDeclaration;
+import com.enterprise.openfinance.consentauthorization.domain.model.BulkFileType;
 import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
 import com.enterprise.openfinance.consentauthorization.domain.model.ConsentStatus;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpControlParameters;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpPeriodAlignment;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpPeriodType;
+import com.enterprise.openfinance.consentauthorization.domain.model.VrpPeriodicLimit;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -58,5 +66,30 @@ class ConsentLifecycleEventTest {
 
         assertThat(replay.eventId()).isEqualTo(first.eventId());
         assertThat(created.eventId()).isNotEqualTo(first.eventId());
+    }
+
+    @Test
+    void shouldCarryTheDeclaredPaymentControlsOnEveryTransitionAndNothingWhenAbsent() {
+        VrpControlParameters vrp = new VrpControlParameters(new BigDecimal("500"), "AED",
+                List.of(new VrpPeriodicLimit(VrpPeriodType.MONTH, VrpPeriodAlignment.CALENDAR, new BigDecimal("2000"))),
+                CREATED, CREATED.plusSeconds(3600));
+        BulkFileDeclaration bulk = new BulkFileDeclaration(
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", BulkFileType.CSV, 3,
+                new BigDecimal("1250.50"), "AED");
+        Consent vrpConsent = Consent.restore("CONSENT-9", "CUST-9", "TPP-9", Set.of("INITIATEVRP"), Set.of(), Set.of("ACC-1"),
+                false, vrp, null, "Sweeping", CREATED, CREATED.plusSeconds(3600), ConsentStatus.AUTHORIZED, CREATED, null, null, 1L);
+        Consent bulkConsent = Consent.restore("CONSENT-10", "CUST-9", "TPP-9", Set.of("INITIATEBULKPAYMENTS"), Set.of(),
+                Set.of("ACC-1"), false, null, bulk, "Payroll", CREATED, CREATED.plusSeconds(3600), ConsentStatus.AUTHORIZED,
+                CREATED, null, null, 1L);
+        Consent plain = Consent.restore("CONSENT-11", "CUST-9", "TPP-9", Set.of("INITIATEPAYMENTS"), Set.of(), Set.of("ACC-1"),
+                "PFM", CREATED, CREATED.plusSeconds(3600), ConsentStatus.AUTHORIZED, CREATED, null, null, 1L);
+
+        for (ConsentEventType type : ConsentEventType.values()) {
+            assertThat(ConsentLifecycleEvent.from(vrpConsent, type, CREATED).vrpControlParameters()).as(type.name()).isEqualTo(vrp);
+            assertThat(ConsentLifecycleEvent.from(vrpConsent, type, CREATED).bulkFileDeclaration()).as(type.name()).isNull();
+            assertThat(ConsentLifecycleEvent.from(bulkConsent, type, CREATED).bulkFileDeclaration()).as(type.name()).isEqualTo(bulk);
+            assertThat(ConsentLifecycleEvent.from(plain, type, CREATED).vrpControlParameters()).as(type.name()).isNull();
+            assertThat(ConsentLifecycleEvent.from(plain, type, CREATED).bulkFileDeclaration()).as(type.name()).isNull();
+        }
     }
 }

@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -35,6 +36,13 @@ import java.util.regex.Pattern;
  * {@link #authorize(Set, boolean, AccountOwnershipPort, Instant)}, requires the
  * READBALANCES scope and is fixed once the consent is authorized. Neither the TPP
  * nor any other caller can set it.
+ *
+ * <p>Payment controls: the TPP may declare {@link VrpControlParameters} (needs the
+ * INITIATEVRP scope) or a {@link BulkFileDeclaration} (needs the INITIATEBULKPAYMENTS
+ * scope) at creation, never both. VRP validity must end by the consent's expiresAt; it
+ * may start before creation, since no payment runs before authorization. The PSU sees them and authorises them as declared. Both are
+ * fixed from creation: no method replaces them and authorization does not change them
+ * (owner decision "PSU authorises both", 2026-10-08). Absent means none was declared.
  */
 public final class Consent {
 
@@ -65,6 +73,10 @@ public final class Consent {
 
     /** The only scope under which the PSU may allow full (unmasked) balance amounts. */
     private static final String READ_BALANCES = "READBALANCES";
+    /** The scope a consent with VRP control parameters must have. */
+    private static final String INITIATE_VRP = "INITIATEVRP";
+    /** The scope a consent with a bulk file declaration must have. */
+    private static final String INITIATE_BULK_PAYMENTS = "INITIATEBULKPAYMENTS";
 
     /** Scopes that read account data; they need at least one PSU-selected account. */
     private static final Set<String> ACCOUNT_READING_SCOPES = Set.of(
@@ -86,6 +98,8 @@ public final class Consent {
     private final Set<String> requestedAccountIds;
     private Set<String> accountIds;
     private boolean fullBalancesGranted;
+    private final VrpControlParameters vrpControlParameters;
+    private final BulkFileDeclaration bulkFileDeclaration;
     private final String purpose;
     private final Instant createdAt;
     private final Instant expiresAt;
@@ -102,6 +116,8 @@ public final class Consent {
             Set<String> scopes,
             Set<String> requestedAccountIds,
             Set<String> accountIds,
+            VrpControlParameters vrpControlParameters,
+            BulkFileDeclaration bulkFileDeclaration,
             String purpose,
             Instant createdAt,
             Instant expiresAt) {
@@ -111,6 +127,8 @@ public final class Consent {
         this.scopes = Set.copyOf(scopes);
         this.requestedAccountIds = Set.copyOf(requestedAccountIds);
         this.accountIds = Set.copyOf(accountIds);
+        this.vrpControlParameters = vrpControlParameters;
+        this.bulkFileDeclaration = bulkFileDeclaration;
         this.purpose = purpose;
         this.createdAt = createdAt;
         this.expiresAt = expiresAt;
@@ -134,6 +152,8 @@ public final class Consent {
             }
             normalizedScopes.add(normalizedScope);
         }
+        checkPaymentControls(normalizedScopes, command.vrpControlParameters(), command.bulkFileDeclaration(),
+                now, command.expiresAt());
 
         return new Consent(
                 "CONSENT-" + UUID.randomUUID().toString().toUpperCase(),
@@ -142,6 +162,8 @@ public final class Consent {
                 normalizedScopes,
                 normalizeAccountIds(command.accountIds()),
                 Set.of(),
+                command.vrpControlParameters(),
+                command.bulkFileDeclaration(),
                 command.purpose().trim(),
                 now,
                 command.expiresAt());
@@ -175,7 +197,8 @@ public final class Consent {
 
     /**
      * Rebuilds a consent from persisted state, including the PSU's persisted
-     * full-balances grant ({@code fullBalancesGranted}; false = balances masked).
+     * full-balances grant ({@code fullBalancesGranted}; false = balances masked), without
+     * declared payment controls.
      */
     public static Consent restore(
             String consentId,
@@ -185,6 +208,34 @@ public final class Consent {
             Set<String> requestedAccountIds,
             Set<String> accountIds,
             boolean fullBalancesGranted,
+            String purpose,
+            Instant createdAt,
+            Instant expiresAt,
+            ConsentStatus status,
+            Instant authorizedAt,
+            Instant revokedAt,
+            String revocationReason,
+            long version) {
+        return restore(consentId, customerId, participantId, scopes, requestedAccountIds, accountIds, fullBalancesGranted,
+                null, null, purpose, createdAt, expiresAt, status, authorizedAt, revokedAt, revocationReason, version);
+    }
+
+    /**
+     * Rebuilds a consent from persisted state, including the payment controls the TPP
+     * declared at creation ({@code vrpControlParameters}, {@code bulkFileDeclaration};
+     * null = none declared). They are restored as stored: the creation-time scope and
+     * lifetime checks are not repeated.
+     */
+    public static Consent restore(
+            String consentId,
+            String customerId,
+            String participantId,
+            Set<String> scopes,
+            Set<String> requestedAccountIds,
+            Set<String> accountIds,
+            boolean fullBalancesGranted,
+            VrpControlParameters vrpControlParameters,
+            BulkFileDeclaration bulkFileDeclaration,
             String purpose,
             Instant createdAt,
             Instant expiresAt,
@@ -206,6 +257,8 @@ public final class Consent {
                 scopes,
                 requestedAccountIds == null ? Set.of() : requestedAccountIds,
                 accountIds == null ? Set.of() : accountIds,
+                vrpControlParameters,
+                bulkFileDeclaration,
                 purpose.trim(),
                 createdAt,
                 expiresAt);
@@ -216,6 +269,29 @@ public final class Consent {
         consent.revocationReason = revocationReason;
         consent.version = version;
         return consent;
+    }
+
+    /**
+     * Creation-time rules for the declared payment controls: at most one of the two, each
+     * only with its payment scope, and the VRP validity ending by expiresAt (validFrom has
+     * no lower bound: no payment runs before authorization).
+     */
+    private static void checkPaymentControls(Set<String> scopes, VrpControlParameters vrp, BulkFileDeclaration bulk,
+                                             Instant createdAt, Instant expiresAt) {
+        if (vrp != null && bulk != null) {
+            throw new IllegalArgumentException(
+                    "a consent carries either vrpControlParameters or bulkFileDeclaration, not both");
+        }
+        if (vrp != null && !scopes.contains(INITIATE_VRP)) {
+            throw new IllegalArgumentException("vrpControlParameters require the InitiateVRP scope");
+        }
+        if (bulk != null && !scopes.contains(INITIATE_BULK_PAYMENTS)) {
+            throw new IllegalArgumentException("bulkFileDeclaration requires the InitiateBulkPayments scope");
+        }
+        if (vrp != null && !vrp.endsBy(expiresAt)) {
+            throw new IllegalArgumentException(
+                    "vrpControlParameters validTo must not be after the consent's expiresAt");
+        }
     }
 
     private static Set<String> normalizeAccountIds(Set<String> accountIds) {
@@ -442,6 +518,16 @@ public final class Consent {
      */
     public boolean isFullBalancesGranted() {
         return fullBalancesGranted;
+    }
+
+    /** VRP limits the TPP declared at creation and the PSU authorised; empty = none declared. */
+    public Optional<VrpControlParameters> getVrpControlParameters() {
+        return Optional.ofNullable(vrpControlParameters);
+    }
+
+    /** Bulk file the TPP declared at creation and the PSU authorised; empty = none declared. */
+    public Optional<BulkFileDeclaration> getBulkFileDeclaration() {
+        return Optional.ofNullable(bulkFileDeclaration);
     }
 
     public String getPurpose() {
