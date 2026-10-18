@@ -103,7 +103,7 @@ Corporate balances (`full_balances_granted`, V9): every migrated consent stays `
 
 Preconditions:
 
-- The topic `evt.of.consent.v1` exists with 6 partitions, RF 3, `cleanup.policy=delete` and 90-day retention. The per-event topics `evt.of.consent.{created,authorized,revoked,expired}.v1` are no longer used (ADR-019 section 8); nothing was ever published to them.
+- The topic `evt.of.consent.v1` exists with 6 partitions, RF 3, `cleanup.policy=delete` and 366-day retention (`retention.ms=31622400000`). It must be raised to 366 days before this version, which accepts 365-day consents, is deployed. If the order is broken, consents older than the old 90-day retention drop out of any projection rebuilt by replay; the data services then refuse those consents with 403. That fails closed, but customers lose access they granted until each consent's next event is published. The per-event topics `evt.of.consent.{created,authorized,revoked,expired}.v1` are no longer used (ADR-019 section 8); nothing was ever published to them.
 - The Keycloak client exists.
 - The consumer groups `cg.<service>.consent-projection.v1` of `svc-of-personal-financial-data`, `svc-of-business-financial-data` and `svc-of-banking-metadata` are deployed, ready to read from the earliest offset.
 - Before step 6: the gateway routes to this service exist and the mesh admits them. Source of truth is the mesh contract in `fintechbankx-platform-mesh-security-service-mesh` PR #11, head `294256a`, `contracts/mesh-contract.yaml`: lines 138-142 (workload `consent-authorization-service`, `apiPrefix: [/open-finance/v1/consents, /oauth2, /api/v1/consents]`) and lines 491-525 (ingress-gateway edges: any method on `/open-finance/v1/consents` and `/open-finance/v1/consents/*`, `GET /oauth2/authorize`, `POST /oauth2/token`, `POST /api/v1/consents/{*}/authorize`, `PATCH /api/v1/consents/{*}/revoke`, `GET /api/v1/consents`). Step 6 does not start until that PR (or its successor with the same edges) is merged and applied. Verify with the route checks below against the staging gateway before the production cutover, and against the production gateway as the first action of step 6.
@@ -116,7 +116,7 @@ Preconditions:
 | 4 | Run the final backfill. `reconcile.sh` must report no `fail` | Lift the freeze |
 | 5 | Enable the relay (`OUTBOX_RELAY_ENABLED=true` with the MSK CIDRs in `networkPolicy.dataSubnetCidrs`). Wait until `outbox.pending.events` is 0 and consumer lag is 0. The data services now project from `evt.of.consent.v1`, reading the `eventType` header and skipping types they do not handle; the events equal the monolith state | Relay off; events stay in `outbox_event`. Consumers ignore versions they already hold |
 | 6 | Flip the gateway flag: `/open-finance/v1/consents/**` and `/oauth2/**` go to this service, and first-party channels switch to `/api/v1/consents`. Run the gateway route checks below at once; any `FAIL` means the first rollback case of this row. The monolith stays frozen for consent writes | **Before any write in the service**: flag off, lift the freeze. **After writes in the service**, flipping back would lose them, because there is no reverse sync. Fix forward, or freeze the service's writes and copy its changed consents back by hand (open item) |
-| 7 | Retire: after the latest `expires_at` of every consent the monolith created (at most 90 days for new ones), drop the monolith schema. Run `04_drop_stage.sql`, then drop `consent_backfill` and its secret | Restore from snapshot |
+| 7 | Retire: after the latest `expires_at` of every consent the monolith created (at most 365 days for new ones), drop the monolith schema. Run `04_drop_stage.sql`, then drop `consent_backfill` and its secret | Restore from snapshot |
 
 Monolith codes expire within minutes (`authorization-code-ttl`), so step 4 normally finds none still usable.
 
@@ -163,9 +163,9 @@ Any `FAIL` stops step 6: turn the flag off and lift the freeze (no write has rea
 
 ## 5. Topic retention and consent lifetime
 
-`evt.of.consent.v1` keeps 90 days with `cleanup.policy=delete`, and the service refuses a consent whose `expiresAt` is more than 90 days after creation. A consumer that replays from the earliest offset therefore sees the latest event of every consent still in force.
+`evt.of.consent.v1` keeps 366 days with `cleanup.policy=delete`, and the service refuses a consent whose `expiresAt` is more than 365 days after creation (the owner's cap, decided 2026-10-18) (365 periods of 24 hours, not calendar months, so a 12-month consent that spans 29 February is refused). A consumer that replays from the earliest offset therefore sees the latest event of every consent still in force.
 
-Monolith consents may live longer. Reconciliation lists them as `info|active-beyond-topic-retention|<id> expires <date>`. Before step 5, ask the platform to raise `retention.ms` on `evt.of.consent.v1` to cover the latest listed date. Return it to `7776000000` after that date.
+Monolith consents may live longer. Reconciliation lists them as `info|active-beyond-topic-retention|<id> expires <date>`. Before step 5, ask the platform to raise `retention.ms` on `evt.of.consent.v1` to cover the latest listed date. Return it to `31622400000` after that date.
 
 ### Consent expiry sweep
 

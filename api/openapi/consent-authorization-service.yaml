@@ -13,7 +13,7 @@ info:
     of listings. A TPP never authorizes a consent (403): the customer authorizes in
     the bank's first-party channel (/api/v1) and selects the accounts the consent
     covers. Tokens with realm role "service" are refused on this API (403).
-    Consents last at most 90 days (expiresAt).
+    Consents last at most 365 days (expiresAt) (365 periods of 24 hours, not calendar months, so a 12-month consent that spans 29 February is refused).
     Internal services and first-party channels use the Bearer API in
     consent-authorization-service-internal.yaml (/api/v1).
 servers:

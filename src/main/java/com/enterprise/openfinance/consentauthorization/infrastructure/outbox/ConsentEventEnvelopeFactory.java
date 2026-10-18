@@ -20,7 +20,7 @@ public class ConsentEventEnvelopeFactory {
 
     public static final String PRODUCER = "svc-of-consent-authorization";
     public static final String AGGREGATE_TYPE = "Consent";
-    /** The consent aggregate topic; 6 partitions, 90-day retention (platform topic catalog). */
+    /** The consent aggregate topic; 6 partitions, 366-day retention (platform topic catalog). */
     public static final String TOPIC = "evt.of.consent.v1";
 
     private final ObjectMapper objectMapper;

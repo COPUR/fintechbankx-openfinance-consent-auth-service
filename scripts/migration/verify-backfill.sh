@@ -214,8 +214,8 @@ check "backfill events are pending for the relay" \
   "SELECT count(*) FROM outbox_event WHERE correlation_id NOT LIKE 'backfill:%' OR published_at IS NOT NULL OR status <> 'PENDING'" "0"
 grep -q "info|binding-for-unknown-consent|CONS-ORPHAN" "$work/run-1.log" || { fail "orphan binding reported"; }
 echo "ok   orphan binding reported"
-grep -q "info|active-beyond-topic-retention|CONS-AUTHORIZED" "$work/run-1.log" || { fail "consents beyond the 90-day topic retention reported"; }
-echo "ok   consents beyond the 90-day topic retention reported"
+grep -q "info|active-beyond-topic-retention|CONS-AUTHORIZED" "$work/run-1.log" || { fail "consents beyond the 366-day topic retention reported"; }
+echo "ok   consents beyond the 366-day topic retention reported"
 
 backfill 2 || fail "backfill run 2 exited non-zero"
 initial_state_checks

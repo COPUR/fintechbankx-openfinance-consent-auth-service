@@ -135,12 +135,12 @@ SELECT kind, problem, id FROM (
                                        'READSCHEDULEDPAYMENTS', 'READMETADATA'))
        AND NOT EXISTS (SELECT 1 FROM consent_accounts a WHERE a.consent_id = k.consent_id)
     UNION ALL
-    -- Topic retention is 90 days; a migrated consent active beyond that needs the
+    -- Topic retention is 366 days; a migrated consent active beyond that needs the
     -- retention raised until it expires (runbook section 4) or a re-published event.
     SELECT 9, 'info', 'active-beyond-topic-retention', c.consent_id || ' expires ' || c.expires_at::date
       FROM consents c
       JOIN backfill_stage.consents s ON s.consent_id = c.consent_id
-     WHERE c.status IN ('PENDING', 'AUTHORIZED') AND c.expires_at > now() + interval '90 days'
+     WHERE c.status IN ('PENDING', 'AUTHORIZED') AND c.expires_at > now() + interval '366 days'
     UNION ALL
     SELECT 10, 'fail', 'code-usable-here-but-consumed-in-monolith', g.code
       FROM backfill_stage.authorization_code_grants g

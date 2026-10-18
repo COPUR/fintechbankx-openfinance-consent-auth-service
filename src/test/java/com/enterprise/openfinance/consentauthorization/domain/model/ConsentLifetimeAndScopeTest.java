@@ -13,7 +13,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * A consent lives at most 90 days, the retention of the evt.of.consent.v1 topic,
+ * A consent lives at most 365 days, within the 366-day retention of the evt.of.consent.v1 topic,
  * so a consumer that replays a topic from the earliest offset sees every consent
  * that can still be active. Scopes follow the data services' required scopes.
  */
@@ -23,19 +23,19 @@ class ConsentLifetimeAndScopeTest {
     private static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
 
     @Test
-    void aConsentMayLastExactlyNinetyDays() {
-        Consent consent = Consent.create(command(Set.of("ReadAccounts"), NOW.plus(Duration.ofDays(90))), CLOCK);
+    void aConsentMayLastExactlyThreeHundredSixtyFiveDays() {
+        Consent consent = Consent.create(command(Set.of("ReadAccounts"), NOW.plus(Duration.ofDays(365))), CLOCK);
 
-        assertThat(consent.getExpiresAt()).isEqualTo(Instant.parse("2027-01-06T09:00:00Z"));
+        assertThat(consent.getExpiresAt()).isEqualTo(Instant.parse("2027-10-08T09:00:00Z"));
     }
 
     @Test
-    void aConsentLongerThanNinetyDaysIsRejected() {
-        Instant oneSecondTooLate = NOW.plus(Duration.ofDays(90)).plusSeconds(1);
+    void aConsentLongerThanThreeHundredSixtyFiveDaysIsRejected() {
+        Instant oneSecondTooLate = NOW.plus(Duration.ofDays(365)).plusSeconds(1);
 
         assertThatThrownBy(() -> Consent.create(command(Set.of("ReadAccounts"), oneSecondTooLate), CLOCK))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("expiresAt must be at most 90 days after creation");
+                .hasMessage("expiresAt must be at most 365 days after creation");
     }
 
     @Test

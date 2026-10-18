@@ -24,10 +24,10 @@ import java.util.regex.Pattern;
  * for account-reading scopes. An empty {@code accountIds} always means
  * <strong>no account access</strong>, never "all accounts".
  *
- * <p>Lifetime: a consent lasts at most {@link #MAX_VALIDITY} (90 days), which is
- * also the retention of the evt.of.consent.v1 topic, so a consumer rebuilding
- * from the earliest offset sees every consent that can still be active. Raising
- * the maximum requires raising the topic retention with it.
+ * <p>Lifetime: a consent lasts at most {@link #MAX_VALIDITY} (365 days, the owner's
+ * cap), which is within the retention of the evt.of.consent.v1 topic (366 days),
+ * so a consumer rebuilding from the earliest offset sees every consent that can
+ * still be active. Raising the maximum requires raising the topic retention with it.
  *
  * <p>Balances: amounts are masked unless the PSU explicitly allows full balance
  * amounts when authorizing ({@link #isFullBalancesGranted()}). Fail closed: the
@@ -38,8 +38,8 @@ import java.util.regex.Pattern;
  */
 public final class Consent {
 
-    /** Longest consent lifetime; equals the evt.of.consent.v1 topic retention. */
-    public static final Duration MAX_VALIDITY = Duration.ofDays(90);
+    /** Longest consent lifetime; the evt.of.consent.v1 topic retention (366 days) must not be shorter. */
+    public static final Duration MAX_VALIDITY = Duration.ofDays(365);
     static final int MAX_ACCOUNTS = 100;
     static final int MAX_ACCOUNT_ID_LENGTH = 64;
 
@@ -123,7 +123,7 @@ public final class Consent {
             throw new IllegalArgumentException("expiresAt must be in the future");
         }
         if (command.expiresAt().isAfter(now.plus(MAX_VALIDITY))) {
-            throw new IllegalArgumentException("expiresAt must be at most 90 days after creation");
+            throw new IllegalArgumentException("expiresAt must be at most 365 days after creation");
         }
 
         Set<String> normalizedScopes = new LinkedHashSet<>();

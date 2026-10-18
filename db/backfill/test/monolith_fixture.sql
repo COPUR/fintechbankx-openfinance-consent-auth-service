@@ -68,13 +68,14 @@ CREATE TABLE consent_authorization.internal_system_secrets (
 );
 
 -- One consent per status. CONS-PENDING later becomes AUTHORIZED in the rehearsal.
+-- CONS-AUTHORIZED expires years ahead so reconcile reports it beyond the 366-day topic retention.
 INSERT INTO consent_authorization.consents
     (consent_id, customer_id, participant_id, purpose, status, created_at, expires_at, authorized_at, revoked_at, revocation_reason, version)
 VALUES
  ('CONS-PENDING',    'CUST-100', 'TPP-001', 'Account information', 'PENDING',
   TIMESTAMPTZ '2026-09-01 10:00:00+00', TIMESTAMPTZ '2027-09-01 10:00:00+00', NULL, NULL, NULL, 0),
  ('CONS-AUTHORIZED', 'CUST-100', 'TPP-001', 'Account information', 'AUTHORIZED',
-  TIMESTAMPTZ '2026-09-02 09:00:00+00', TIMESTAMPTZ '2027-09-02 09:00:00+00', TIMESTAMPTZ '2026-09-02 09:05:30.250+00', NULL, NULL, 1),
+  TIMESTAMPTZ '2026-09-02 09:00:00+00', TIMESTAMPTZ '2031-09-02 09:00:00+00', TIMESTAMPTZ '2026-09-02 09:05:30.250+00', NULL, NULL, 1),
  ('CONS-REVOKED',    'CUST-200', 'TPP-002', 'Payments initiation', 'REVOKED',
   TIMESTAMPTZ '2026-08-01 08:00:00+00', TIMESTAMPTZ '2027-08-01 08:00:00+00', TIMESTAMPTZ '2026-08-01 08:01:00+00',
   TIMESTAMPTZ '2026-08-15 12:00:00+00', 'Customer request', 2),

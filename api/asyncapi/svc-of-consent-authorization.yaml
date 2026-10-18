@@ -30,8 +30,8 @@ info:
     grants access to no account at all (it does not mean "all accounts"). fullBalancesGranted is true only when the
     customer explicitly allowed full balance amounts when authorizing; absent or false means balances are masked.
 
-    Retention: a consent may live at most 90 days from creation (enforced when it is created), and the topic keeps
-    records for 90 days with cleanup.policy=delete. A consumer that rebuilds its projection by replaying from the
+    Retention: a consent may live at most 365 days from creation (enforced when it is created), and the topic keeps
+    records for 366 days with cleanup.policy=delete. A consumer that rebuilds its projection by replaying from the
     earliest offset therefore sees the latest event of every consent that can still be in force.
 
     Consumers (x-consumers below; each consumer owns its consumer group and its dead-letter topic, this producer
@@ -126,7 +126,7 @@ channels:
         topicConfiguration:
           cleanup.policy:
           - delete
-          retention.ms: 7776000000
+          retention.ms: 31622400000
           max.message.bytes: 1048576
         bindingVersion: 0.5.0
 operations:
@@ -244,7 +244,7 @@ components:
         expiresAt:
           type: string
           format: date-time
-          description: At most 90 days after createdAt.
+          description: At most 365 days after createdAt (365 periods of 24 hours, not calendar months, so a 12-month consent that spans 29 February is refused).
         createdAt:
           type: string
           format: date-time
