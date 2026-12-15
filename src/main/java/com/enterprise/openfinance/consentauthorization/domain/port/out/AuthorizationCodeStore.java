@@ -10,4 +10,3 @@ public interface AuthorizationCodeStore {
 
     Optional<AuthorizationCodeGrant> findByCode(String code);
 }
-

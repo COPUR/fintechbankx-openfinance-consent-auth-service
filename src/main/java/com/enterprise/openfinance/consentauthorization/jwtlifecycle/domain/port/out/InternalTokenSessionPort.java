@@ -14,4 +14,3 @@ public interface InternalTokenSessionPort {
 
     void deactivate(String jti, Instant revokedAt);
 }
-

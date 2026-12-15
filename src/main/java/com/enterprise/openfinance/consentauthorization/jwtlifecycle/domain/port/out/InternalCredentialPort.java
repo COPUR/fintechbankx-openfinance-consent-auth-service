@@ -4,4 +4,3 @@ public interface InternalCredentialPort {
 
     boolean matches(String username, String password);
 }
-

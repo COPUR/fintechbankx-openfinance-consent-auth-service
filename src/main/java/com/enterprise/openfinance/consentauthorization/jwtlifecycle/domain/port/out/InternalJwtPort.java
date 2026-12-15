@@ -11,4 +11,3 @@ public interface InternalJwtPort {
 
     InternalTokenPrincipal verify(String token, Instant now);
 }
-
