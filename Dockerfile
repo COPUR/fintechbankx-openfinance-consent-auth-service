@@ -4,7 +4,7 @@
 # The image is built from source with the Gradle wrapper so CI and local
 # builds produce the same artifact; tests run in ci/test, not here.
 
-FROM eclipse-temurin:23-jdk AS build
+FROM eclipse-temurin:21-jdk AS build
 WORKDIR /workspace
 COPY gradlew settings.gradle build.gradle gradle.properties ./
 COPY gradle gradle
@@ -13,7 +13,7 @@ RUN ./gradlew --no-daemon bootJar -x test \
  && java -Djarmode=tools -jar build/libs/consent-authorization-service.jar \
       extract --layers --launcher --destination /workspace/extracted
 
-FROM eclipse-temurin:23-jre AS runtime
+FROM eclipse-temurin:21-jre AS runtime
 RUN groupadd --system --gid 10001 consent \
  && useradd --system --uid 10001 --gid consent --no-create-home --shell /usr/sbin/nologin consent
 WORKDIR /app
