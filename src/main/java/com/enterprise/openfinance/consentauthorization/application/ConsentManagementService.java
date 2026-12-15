@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -31,22 +32,31 @@ public class ConsentManagementService implements ConsentManagementUseCase {
     private final AccountOwnershipPort accountOwnership;
     private final Clock clock;
     private final ConsentExpiryService expiry;
+    private final ConsentQueryBudget queryBudget;
 
     public ConsentManagementService(ConsentStore consentStore, ConsentEventPort consentEventPort,
                                     AccountOwnershipPort accountOwnership, Clock clock) {
         this(consentStore, consentEventPort, accountOwnership, clock,
-                new ConsentExpiryService(consentStore, consentEventPort, clock));
+                new ConsentExpiryService(consentStore, consentEventPort, clock),
+                ConsentQueryBudget.defaults());
+    }
+
+    public ConsentManagementService(ConsentStore consentStore, ConsentEventPort consentEventPort,
+                                    AccountOwnershipPort accountOwnership, Clock clock,
+                                    ConsentExpiryService expiry) {
+        this(consentStore, consentEventPort, accountOwnership, clock, expiry, ConsentQueryBudget.defaults());
     }
 
     @Autowired
     public ConsentManagementService(ConsentStore consentStore, ConsentEventPort consentEventPort,
                                     AccountOwnershipPort accountOwnership, Clock clock,
-                                    ConsentExpiryService expiry) {
+                                    ConsentExpiryService expiry, ConsentQueryBudget queryBudget) {
         this.consentStore = consentStore;
         this.consentEventPort = consentEventPort;
         this.accountOwnership = accountOwnership;
         this.clock = clock;
         this.expiry = expiry;
+        this.queryBudget = queryBudget == null ? ConsentQueryBudget.defaults() : queryBudget;
     }
 
     @Override
@@ -71,9 +81,19 @@ public class ConsentManagementService implements ConsentManagementUseCase {
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<Consent> listConsentsByCustomer(String customerId) {
-        return consentStore.findByCustomerId(customerId).stream()
-                .map(this::refreshExpiryState)
-                .toList();
+        List<Consent> loaded = consentStore.findByCustomerId(customerId, queryBudget.effectiveListLimit());
+        List<Consent> refreshed = new ArrayList<>(loaded.size());
+        int persistedExpiries = 0;
+        for (Consent consent : loaded) {
+            ConsentStatus previousStatus = consent.getStatus();
+            boolean allowWrite = persistedExpiries < queryBudget.maxInlineExpiries();
+            Consent updated = refreshExpiryState(consent, allowWrite);
+            if (allowWrite && previousStatus != ConsentStatus.EXPIRED && updated.getStatus() == ConsentStatus.EXPIRED) {
+                persistedExpiries++;
+            }
+            refreshed.add(updated);
+        }
+        return refreshed;
     }
 
     @Override
@@ -137,10 +157,14 @@ public class ConsentManagementService implements ConsentManagementUseCase {
      * EXPIRED event.
      */
     private Consent refreshExpiryState(Consent consent) {
+        return refreshExpiryState(consent, true);
+    }
+
+    private Consent refreshExpiryState(Consent consent, boolean persistExpiry) {
         Instant now = Instant.now(clock);
         ConsentStatus previousStatus = consent.getStatus();
         consent.isActive(now);
-        if (previousStatus == consent.getStatus()) {
+        if (previousStatus == consent.getStatus() || !persistExpiry) {
             return consent;
         }
         try {

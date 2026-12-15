@@ -20,7 +20,7 @@ first-party channels ──────── mesh ──▶ /api/v1/consents (B
 
 | Artifact | Path |
 |---|---|
-| Image | `Dockerfile` (layered Spring Boot jar, Temurin 23 JRE, uid 10001, ports 8080/8081) |
+| Image | `Dockerfile` (layered Spring Boot jar, Temurin 21 JRE, matches `Dockerfile` and `build.gradle` Java 21 LTS; Java 25 LTS target tracked post-Boot-4/Gradle-9 upgrade, uid 10001, ports 8080/8081) |
 | Kubernetes | `deploy/helm/consent-authorization-service` (`values.yaml` prod-shaped, `values-dev.yaml`) |
 | AWS | `deploy/terraform` (Aurora, KMS, Secrets Manager containers, IRSA with MSK producer policy, alarms; platform `microservice-base` module) |
 | Runtime config | `src/main/resources/application.yml`, `application-kafka-msk.yml`, `application-kafka-strimzi.yml` |
@@ -63,4 +63,12 @@ Status: Proposed. Each entry names who can reverse it.
 - `LoginAttemptGuard` of the internal JWT endpoints is in memory per replica.
 - `/oauth2/authorize` does not itself authenticate the PSU (inherited from the monolith); it relies on the consent having been authorized through `/api/v1`.
 - The MSK policy is inline until the platform `msk-client-access` module is released; `microservice-base` is referenced at `ref=main`.
-- No load test yet; HPA targets and pool sizes are starting values.
+- Load baseline pending nightly execution in Kaneo `OPF-63` (Scale Testing Layer 2); current HPA targets and pool sizes are starting values guarded by Layer 1 per-endpoint I/O budgets (`CustomerConsentIoBudgetTest`).
+
+## Scale and Volume Testing (Layers 1–3)
+
+| Layer | Control | Evidence / Reference |
+|---|---|---|
+| Layer 1 (PR / CI) | Bounded JPA query (`Pageable` `PageRequest`) + Hibernate `@BatchSize(size = 50)` on EAGER collections + inline-expiry cap (`openfinance.consent.query.*`) + zero unbounded filesystem scans | `ScaleTestingStaticRulesTest`, `CustomerConsentIoBudgetTest` (150-consent customer listing: `default-limit=50`, `max-sql-statements<=25`, `max-inline-expiries=3`, `max-list-latency-ms<=500`) |
+| Layer 2 (Nightly scale) | Synthetic production-scale k6 volume/load suite + p95/I/O baseline before production release | Tracked in Kaneo `OPF-63` (`[SCALE-L2] consent-auth-service: nightly synthetic volume/load suite (k6) + p95/I/O baseline`) |
+| Layer 3 (Rollout & rollback) | Runtime kill switches via env/ConfigMap (`CONSENT_LIST_BOUNDED_ENABLED` widens cap from `default-limit` 50 to `max-limit` 200; `OPENFINANCE_CONSENT_EXPIRY_SWEEP_ENABLED`; `OUTBOX_RELAY_ENABLED`) + zero-unavailable Helm rolling deploy (`maxUnavailable: 0`) | SLO breach auto-rollback path: flip kill-switch env var in ConfigMap + execute `helm rollback consent-authorization-service` |

@@ -16,6 +16,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
+import org.hibernate.annotations.BatchSize;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -46,18 +47,21 @@ public class ConsentJpaEntity {
     private String participantId;
 
     @ElementCollection(fetch = FetchType.EAGER)
+    @BatchSize(size = 50)
     @CollectionTable(name = "consent_scopes", joinColumns = @JoinColumn(name = "consent_id"))
     @Column(name = "scope", nullable = false, length = 80)
     private Set<String> scopes = new LinkedHashSet<>();
 
     /** PSU-selected accounts the consent covers; empty = no account access. */
     @ElementCollection(fetch = FetchType.EAGER)
+    @BatchSize(size = 50)
     @CollectionTable(name = "consent_accounts", joinColumns = @JoinColumn(name = "consent_id"))
     @Column(name = "account_id", nullable = false, length = 64)
     private Set<String> accountIds = new LinkedHashSet<>();
 
     /** Accounts the TPP requested at creation (not a grant). */
     @ElementCollection(fetch = FetchType.EAGER)
+    @BatchSize(size = 50)
     @CollectionTable(name = "consent_requested_accounts", joinColumns = @JoinColumn(name = "consent_id"))
     @Column(name = "account_id", nullable = false, length = 64)
     private Set<String> requestedAccountIds = new LinkedHashSet<>();
@@ -80,6 +84,7 @@ public class ConsentJpaEntity {
     private Instant vrpValidTo;
 
     @ElementCollection(fetch = FetchType.EAGER)
+    @BatchSize(size = 50)
     @CollectionTable(name = "consent_vrp_periodic_limits", joinColumns = @JoinColumn(name = "consent_id"))
     private Set<VrpPeriodicLimitEmbeddable> vrpPeriodicLimits = new LinkedHashSet<>();
 

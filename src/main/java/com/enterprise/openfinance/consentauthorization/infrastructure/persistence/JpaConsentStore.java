@@ -4,6 +4,7 @@ import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
 import com.enterprise.openfinance.consentauthorization.domain.port.out.ConsentStore;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Repository;
 
@@ -18,6 +19,8 @@ import java.util.Optional;
         havingValue = "database",
         matchIfMissing = true)
 public class JpaConsentStore implements ConsentStore {
+
+    private static final int DEFAULT_BOUNDED_LIMIT = 50;
 
     private final ConsentJpaRepository repository;
 
@@ -68,7 +71,13 @@ public class JpaConsentStore implements ConsentStore {
 
     @Override
     public List<Consent> findByCustomerId(String customerId) {
-        return repository.findByCustomerIdOrderByCreatedAtDesc(customerId).stream()
+        return findByCustomerId(customerId, DEFAULT_BOUNDED_LIMIT);
+    }
+
+    @Override
+    public List<Consent> findByCustomerId(String customerId, int limit) {
+        int boundedLimit = Math.max(1, limit);
+        return repository.findByCustomerIdOrderByCreatedAtDesc(customerId, PageRequest.of(0, boundedLimit)).stream()
                 .map(ConsentJpaEntity::toDomain)
                 .toList();
     }

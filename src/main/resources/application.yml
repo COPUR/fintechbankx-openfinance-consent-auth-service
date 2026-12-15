@@ -161,6 +161,14 @@ openfinance:
       initial-delay: PT1M
       page-size: 100
       max-pages-per-run: 50
+    # Bounded customer consent listing and I/O budget (scale-testing-strategy Layers 1 & 3).
+    query:
+      bounded-list-enabled: ${CONSENT_LIST_BOUNDED_ENABLED:true}
+      default-limit: ${CONSENT_LIST_DEFAULT_LIMIT:50}
+      max-limit: ${CONSENT_LIST_MAX_LIMIT:200}
+      max-sql-statements: ${CONSENT_LIST_MAX_SQL_STATEMENTS:25}
+      max-inline-expiries: ${CONSENT_LIST_MAX_INLINE_EXPIRIES:3}
+      max-list-latency-ms: ${CONSENT_LIST_MAX_LATENCY_MS:500}
     # First-party channels acting for a signed-in customer (list, authorize, revoke).
     first-party-clients:
       - fintechbankx-web

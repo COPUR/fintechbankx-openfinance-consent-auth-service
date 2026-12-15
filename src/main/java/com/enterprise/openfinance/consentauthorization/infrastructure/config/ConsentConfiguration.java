@@ -1,5 +1,6 @@
 package com.enterprise.openfinance.consentauthorization.infrastructure.config;
 
+import com.enterprise.openfinance.consentauthorization.application.ConsentQueryBudget;
 import com.enterprise.openfinance.consentauthorization.application.PkceTokenPolicy;
 import com.enterprise.openfinance.consentauthorization.infrastructure.security.SoftHsmProperties;
 import com.enterprise.openfinance.consentauthorization.infrastructure.jwtlifecycle.config.InternalSecurityProperties;
@@ -11,7 +12,7 @@ import java.security.SecureRandom;
 import java.time.Clock;
 
 @Configuration
-@EnableConfigurationProperties({OAuth2PkceProperties.class, SoftHsmProperties.class, InternalSecurityProperties.class})
+@EnableConfigurationProperties({OAuth2PkceProperties.class, SoftHsmProperties.class, InternalSecurityProperties.class, ConsentQueryBudgetProperties.class})
 public class ConsentConfiguration {
 
     @Bean
@@ -23,6 +24,11 @@ public class ConsentConfiguration {
     public PkceTokenPolicy pkceTokenPolicy(OAuth2PkceProperties properties) {
         return new PkceTokenPolicy(
                 properties.getAuthorizationCodeTtl(), properties.getAccessTokenTtl(), properties.getRefreshTokenTtl());
+    }
+
+    @Bean
+    public ConsentQueryBudget consentQueryBudget(ConsentQueryBudgetProperties properties) {
+        return properties.toBudget();
     }
 
     @Bean

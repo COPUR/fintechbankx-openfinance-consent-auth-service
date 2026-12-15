@@ -1,5 +1,6 @@
 package com.enterprise.openfinance.consentauthorization.infrastructure.persistence;
 
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -9,7 +10,7 @@ import java.util.List;
 
 interface ConsentJpaRepository extends JpaRepository<ConsentJpaEntity, String> {
 
-    List<ConsentJpaEntity> findByCustomerIdOrderByCreatedAtDesc(String customerId);
+    List<ConsentJpaEntity> findByCustomerIdOrderByCreatedAtDesc(String customerId, Pageable pageable);
 
     /**
      * SET LOCAL lock_timeout = '2s' for the current transaction: the sweep skips locked
