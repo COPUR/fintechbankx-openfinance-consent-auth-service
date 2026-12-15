@@ -4,4 +4,3 @@ public interface PkceHashPort {
 
     byte[] sha256(byte[] payload);
 }
-

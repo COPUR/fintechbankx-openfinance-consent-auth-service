@@ -11,7 +11,7 @@ description = 'svc-of-consent-authorization: consent lifecycle, PKCE authorizati
 
 java {
     toolchain {
-        languageVersion = JavaLanguageVersion.of(23)
+        languageVersion = JavaLanguageVersion.of(21)
     }
 }
 
