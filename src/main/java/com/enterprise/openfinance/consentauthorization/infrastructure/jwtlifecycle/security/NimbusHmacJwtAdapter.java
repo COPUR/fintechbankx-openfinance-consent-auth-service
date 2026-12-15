@@ -31,6 +31,11 @@ public class NimbusHmacJwtAdapter implements InternalJwtPort {
 
     public NimbusHmacJwtAdapter(InternalSecurityProperties properties) throws JOSEException {
         this.properties = properties;
+        InternalSecurityProperties.requireConfigured(
+                properties.getJwtHmacSecret(),
+                "openfinance.internal.security.jwt-hmac-secret",
+                "OPENFINANCE_INTERNAL_JWT_HMAC_SECRET"
+        );
         this.secret = properties.getJwtHmacSecret().getBytes(StandardCharsets.UTF_8);
         if (secret.length < 32) {
             throw new IllegalStateException("JWT HMAC secret must be at least 32 bytes for HS256");

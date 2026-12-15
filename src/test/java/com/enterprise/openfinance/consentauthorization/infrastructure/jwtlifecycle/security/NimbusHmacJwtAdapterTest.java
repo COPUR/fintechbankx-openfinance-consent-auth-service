@@ -36,6 +36,15 @@ class NimbusHmacJwtAdapterTest {
     }
 
     @Test
+    void shouldRejectRuntimeManagedSentinelHmacSecret() {
+        InternalSecurityProperties properties = new InternalSecurityProperties();
+
+        assertThatThrownBy(() -> new NimbusHmacJwtAdapter(properties))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("RUNTIME_MANAGED");
+    }
+
+    @Test
     void shouldRejectMalformedOrInvalidToken() throws JOSEException {
         NimbusHmacJwtAdapter adapter = new NimbusHmacJwtAdapter(defaultProperties("0123456789abcdef0123456789abcdef"));
         Instant now = Instant.parse("2026-02-25T00:00:00Z");

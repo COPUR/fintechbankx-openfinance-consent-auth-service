@@ -7,6 +7,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
 
 import java.time.Duration;
+import java.util.Locale;
 
 @Validated
 @ConfigurationProperties(prefix = "openfinance.internal.security")
@@ -112,6 +113,13 @@ public class InternalSecurityProperties {
 
     public void setFailedAttemptWindow(Duration failedAttemptWindow) {
         this.failedAttemptWindow = failedAttemptWindow;
+    }
+
+    public static void requireConfigured(String value, String propertyName, String envVar) {
+        if (value == null || value.isBlank() || value.trim().toUpperCase(Locale.ROOT).startsWith("RUNTIME_MANAGED")) {
+            throw new IllegalStateException(
+                    propertyName + " must be configured via " + envVar + " (refusing RUNTIME_MANAGED sentinel)");
+        }
     }
 
     public Duration getLockDuration() {

@@ -15,6 +15,16 @@ public class ConfiguredInternalCredentialAdapter implements InternalCredentialPo
 
     public ConfiguredInternalCredentialAdapter(InternalSecurityProperties properties) {
         this.properties = properties;
+        InternalSecurityProperties.requireConfigured(
+                properties.getInternalUsername(),
+                "openfinance.internal.security.internal-username",
+                "OPENFINANCE_INTERNAL_USERNAME"
+        );
+        InternalSecurityProperties.requireConfigured(
+                properties.getInternalPassword(),
+                "openfinance.internal.security.internal-password",
+                "OPENFINANCE_INTERNAL_PASSWORD"
+        );
         this.passwordEncoder = new BCryptPasswordEncoder();
         this.encodedPassword = passwordEncoder.encode(properties.getInternalPassword());
     }
