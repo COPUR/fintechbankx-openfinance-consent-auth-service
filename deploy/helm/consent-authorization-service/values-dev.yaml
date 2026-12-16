@@ -1,0 +1,23 @@
+# Dev: smaller footprint, still two replicas so rollouts and PDBs are exercised.
+environment: dev
+replicaCount: 2
+autoscaling:
+  minReplicas: 2
+  maxReplicas: 4
+podDisruptionBudget:
+  minAvailable: 1
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 768Mi
+topologySpread:
+  maxSkew: 2
+config:
+  # Explicitly off in dev too until the MSK broker subnets are in
+  # networkPolicy.dataSubnetCidrs (required at deploy time: --set
+  # "networkPolicy.dataSubnetCidrs={<data subnet CIDRs>}"; the render fails without them).
+  OUTBOX_RELAY_ENABLED: "false"
+  DPOP_PUBLIC_BASE_URL: https://api.dev.fintechbankx.example   # placeholder; set to the dev gateway origin
+  TRACING_SAMPLING_PROBABILITY: "1.0"

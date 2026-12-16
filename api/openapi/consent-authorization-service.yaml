@@ -2,7 +2,25 @@ openapi: 3.0.3
 info:
   title: Consent and Authorization Service API
   version: 0.1.0
-  description: API to create, authorize, list, and revoke consents.
+  description: >-
+    TPP-facing API to create, read, list, and revoke consents. Every call
+    needs a Keycloak access token for audience svc-of-consent-authorization,
+    presented with the DPoP scheme and a DPoP proof (RFC 9449); DPoP applies to
+    every path under /open-finance/v1 and a Bearer token is refused with 401.
+    The caller is derived from the token: a TPP (azp) creates, reads, lists and
+    revokes only consents whose participantId is its own client id, also when its
+    token carries the PSU's customer id; other consents answer 404 and are left out
+    of listings. A TPP never authorizes a consent (403): the customer authorizes in
+    the bank's first-party channel (/api/v1) and selects the accounts the consent
+    covers. Tokens with realm role "service" are refused on this API (403).
+    Consents last at most 365 days (expiresAt) (365 periods of 24 hours, not calendar months, so a 12-month consent that spans 29 February is refused).
+    A consent with the InitiateVRP scope may declare vrpControlParameters, and one
+    with the InitiateBulkPayments scope a bulkFileDeclaration (never both). They are
+    shown to the customer, who authorises them as declared, and are fixed from
+    creation: no endpoint changes them and authorization does not change them.
+    Consents that declare none have neither key in any response.
+    Internal services and first-party channels use the Bearer API in
+    consent-authorization-service-internal.yaml (/api/v1).
 servers:
   - url: https://api.example.com/open-finance/v1
 paths:
@@ -36,7 +54,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ConsentResponse'
         '400':
-          description: Invalid consent request
+          description: >-
+            Invalid consent request (missing or blank field, malformed body, scope or
+            lifetime rejected, or invalid vrpControlParameters or bulkFileDeclaration).
+            The message names the rule and field, for example "vrpControlParameters
+            require the InitiateVRP scope" or "bulkFileDeclaration.fileHash must be a
+            SHA-256 digest as 64 lowercase hex characters".
           content:
             application/json:
               schema:
@@ -66,6 +89,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/ConsentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
   /consents/{ConsentId}:
     get:
       summary: Retrieve consent
@@ -90,11 +115,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConsentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '404':
-          description: Consent not found
+          $ref: '#/components/responses/NotFound'
   /consents/{ConsentId}/authorize:
     post:
-      summary: Authorize consent
+      summary: Authorize consent (not available to TPPs)
+      description: >-
+        Kept for compatibility. A TPP cannot authorize a consent: 403 for its own
+        consent, 404 for any other. The customer authorizes with an account
+        selection, and may allow full balance amounts, through
+        POST /api/v1/consents/{ConsentId}/authorize. No request body is read here,
+        so a TPP can neither select accounts nor set fullBalancesGranted.
       operationId: authorizeConsent
       tags:
         - Consents
@@ -116,8 +149,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConsentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          description: A TPP may not authorize consents
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Consent not found
+          $ref: '#/components/responses/NotFound'
   /consents/{ConsentId}/revoke:
     patch:
       summary: Revoke consent
@@ -148,9 +189,35 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConsentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '404':
-          description: Consent not found
+          $ref: '#/components/responses/NotFound'
 components:
+  responses:
+    NotFound:
+      description: >-
+        The consent does not exist or belongs to another participant. Both answer
+        the same body (code NOT_FOUND, message "consent not found", the request's
+        x-fapi-interaction-id), so consent ids cannot be probed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: NOT_FOUND
+            message: consent not found
+            interactionId: 93bac548-d2de-4546-b106-880a5018460d
+            timestamp: '2026-10-10T09:00:00Z'
+    BadRequest:
+      description: >-
+        Malformed request: a required field, header or parameter is missing or blank,
+        the body is not valid JSON, or a value has the wrong type. The message names
+        the field, header or parameter only, never the submitted value.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
   parameters:
     Authorization:
       name: Authorization
@@ -162,6 +229,17 @@ components:
       name: DPoP
       in: header
       required: true
+      description: >-
+        DPoP proof JWT (RFC 9449) for this request. htm is the HTTP method; htu is
+        the public gateway origin (DPOP_PUBLIC_BASE_URL of the deployment, e.g.
+        https://api.example.com) plus the request path, without query and
+        fragment. htu and the request URI compare as RFC 9449 section 4.3
+        requires: scheme and host case-insensitively, the default port omitted or
+        explicit, and percent-encoded unreserved characters (ALPHA, DIGIT, "-",
+        ".", "_", "~") equal to their literal form. Other percent-encodings are
+        compared with case-insensitive hex digits and are never decoded, so %2F
+        does not match "/". Host and X-Forwarded-* headers do not change the
+        expected htu.
       schema:
         type: string
     InteractionId:
@@ -194,9 +272,25 @@ components:
             type: string
         purpose:
           type: string
+        accountIds:
+          type: array
+          description: >-
+            Optional. Internal account ids the TPP requests (never raw account
+            numbers). A request, not a grant: the customer selects a non-empty subset
+            when authorizing, and only that selection is bound to the consent.
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
         expiresAt:
           type: string
           format: date-time
+        vrpControlParameters:
+          $ref: '#/components/schemas/VrpControlParameters'
+        bulkFileDeclaration:
+          $ref: '#/components/schemas/BulkFileDeclaration'
     RevokeConsentRequest:
       type: object
       required:
@@ -219,6 +313,35 @@ components:
           type: array
           items:
             type: string
+        accountIds:
+          type: array
+          description: >-
+            Internal account ids the customer selected when authorizing; the consent
+            covers these and no others. Empty means no account access (always empty
+            before authorization).
+          uniqueItems: true
+          items:
+            type: string
+        requestedAccountIds:
+          type: array
+          description: Internal account ids the TPP requested at creation; not a grant.
+          uniqueItems: true
+          items:
+            type: string
+        fullBalancesGranted:
+          type: boolean
+          readOnly: true
+          default: false
+          description: >-
+            Read-only. True only when the customer explicitly allowed full balance
+            amounts when authorizing (requires the ReadBalances scope). Absent or
+            false means balances are masked. Only the customer sets it, in the
+            first-party channel (POST /api/v1/consents/{ConsentId}/authorize); a TPP
+            never can.
+        vrpControlParameters:
+          $ref: '#/components/schemas/VrpControlParameters'
+        bulkFileDeclaration:
+          $ref: '#/components/schemas/BulkFileDeclaration'
         purpose:
           type: string
         createdAt:
@@ -237,6 +360,111 @@ components:
           type: string
         active:
           type: boolean
+    Amount:
+      type: string
+      pattern: '^[0-9]{1,15}(\.[0-9]{1,4})?$'
+      description: >-
+        Decimal amount as a string, without sign or exponent, greater than zero and
+        with no more decimal places than the currency's ISO 4217 minor units (AED 2,
+        KWD 3, JPY 0). Responses carry it at exactly those minor units ("500" is
+        returned as "500.00" for AED).
+      example: '500.00'
+    Currency:
+      type: string
+      pattern: '^[A-Z]{3}$'
+      description: ISO 4217 currency code with minor units (for example AED); XAU, XXX and unknown codes are refused.
+      example: AED
+    VrpControlParameters:
+      type: object
+      description: >-
+        Optional, only with the InitiateVRP scope and never together with
+        bulkFileDeclaration. Limits of the variable recurring payments the consent
+        allows, declared by the TPP at creation and authorised by the customer as
+        declared. Fixed from creation. In responses the key is absent when the consent
+        declares none (never null); periodicLimits come in period-length order (Day
+        first).
+      required:
+        - maximumIndividualAmount
+        - currency
+        - periodicLimits
+        - validFrom
+        - validTo
+      properties:
+        maximumIndividualAmount:
+          allOf:
+            - $ref: '#/components/schemas/Amount'
+          description: Most a single payment may be.
+        currency:
+          allOf:
+            - $ref: '#/components/schemas/Currency'
+          description: Currency of every amount in these parameters.
+        periodicLimits:
+          type: array
+          minItems: 1
+          maxItems: 6
+          description: At most one limit per periodType; each amount is at least maximumIndividualAmount.
+          items:
+            $ref: '#/components/schemas/VrpPeriodicLimit'
+        validFrom:
+          type: string
+          format: date-time
+          description: Start of the payments' validity; before validTo. It may be before the consent is created; no payment runs before the customer authorises.
+        validTo:
+          type: string
+          format: date-time
+          description: End of the payments' validity; not after the consent's expiresAt.
+    VrpPeriodicLimit:
+      type: object
+      required:
+        - periodType
+        - periodAlignment
+        - amount
+      properties:
+        periodType:
+          type: string
+          enum: [Day, Week, Fortnight, Month, Half-year, Year]
+        periodAlignment:
+          type: string
+          enum: [Consent, Calendar]
+          description: >-
+            Consent: periods run from validFrom. Calendar: periods follow calendar
+            boundaries (day, week, month, half-year, year).
+        amount:
+          allOf:
+            - $ref: '#/components/schemas/Amount'
+          description: Most that may be paid in one period, in the parameters' currency.
+    BulkFileDeclaration:
+      type: object
+      description: >-
+        Optional, only with the InitiateBulkPayments scope and never together with
+        vrpControlParameters. The bulk payment file the customer authorises, declared
+        by the TPP at creation; the bulk payment must match it. Fixed from creation.
+        In responses the key is absent when the consent declares none (never null).
+      required:
+        - fileHash
+        - fileType
+        - transactionCount
+        - controlSum
+        - currency
+      properties:
+        fileHash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: SHA-256 digest of the file as 64 lowercase hex characters.
+        fileType:
+          type: string
+          enum: [CSV, JSON, PAIN.001]
+        transactionCount:
+          type: integer
+          format: int32
+          minimum: 1
+          description: Number of payments in the file (a JSON integer).
+        controlSum:
+          allOf:
+            - $ref: '#/components/schemas/Amount'
+          description: Sum of all payment amounts in the file.
+        currency:
+          $ref: '#/components/schemas/Currency'
     ErrorResponse:
       type: object
       properties:

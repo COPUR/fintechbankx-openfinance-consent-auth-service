@@ -4,15 +4,15 @@ import com.enterprise.openfinance.consentauthorization.infrastructure.persistenc
 import com.enterprise.openfinance.consentauthorization.infrastructure.persistence.InMemoryConsentStore;
 import com.enterprise.openfinance.consentauthorization.infrastructure.security.SoftHsmProperties;
 import com.enterprise.openfinance.consentauthorization.infrastructure.security.SoftHsmSha256HashAdapter;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.port.out.InternalCredentialPort;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.port.out.InternalJwtPort;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.port.out.InternalSystemSecretPort;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.domain.port.out.InternalTokenSessionPort;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.infrastructure.persistence.InMemoryInternalSystemSecretAdapter;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.infrastructure.persistence.InMemoryInternalTokenSessionAdapter;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.infrastructure.security.ConfiguredInternalCredentialAdapter;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.infrastructure.security.NimbusHmacJwtAdapter;
-import com.enterprise.openfinance.consentauthorization.jwtlifecycle.infrastructure.config.InternalSecurityProperties;
+import com.enterprise.openfinance.consentauthorization.domain.jwtlifecycle.port.out.InternalCredentialPort;
+import com.enterprise.openfinance.consentauthorization.domain.jwtlifecycle.port.out.InternalJwtPort;
+import com.enterprise.openfinance.consentauthorization.domain.jwtlifecycle.port.out.InternalSystemSecretPort;
+import com.enterprise.openfinance.consentauthorization.domain.jwtlifecycle.port.out.InternalTokenSessionPort;
+import com.enterprise.openfinance.consentauthorization.infrastructure.jwtlifecycle.persistence.InMemoryInternalSystemSecretAdapter;
+import com.enterprise.openfinance.consentauthorization.infrastructure.jwtlifecycle.persistence.InMemoryInternalTokenSessionAdapter;
+import com.enterprise.openfinance.consentauthorization.infrastructure.jwtlifecycle.security.ConfiguredInternalCredentialAdapter;
+import com.enterprise.openfinance.consentauthorization.infrastructure.jwtlifecycle.security.NimbusHmacJwtAdapter;
+import com.enterprise.openfinance.consentauthorization.infrastructure.jwtlifecycle.config.InternalSecurityProperties;
 import com.nimbusds.jose.JOSEException;
 import org.junit.jupiter.api.Test;
 

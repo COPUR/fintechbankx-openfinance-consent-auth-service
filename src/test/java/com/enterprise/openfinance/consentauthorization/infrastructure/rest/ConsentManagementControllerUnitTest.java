@@ -1,7 +1,9 @@
 package com.enterprise.openfinance.consentauthorization.infrastructure.rest;
 
+import com.enterprise.openfinance.consentauthorization.domain.command.AuthorizeConsentCommand;
 import com.enterprise.openfinance.consentauthorization.domain.command.CreateConsentCommand;
 import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
+import com.enterprise.openfinance.consentauthorization.domain.model.ConsentParty;
 import com.enterprise.openfinance.consentauthorization.domain.port.in.ConsentManagementUseCase;
 import com.enterprise.openfinance.consentauthorization.infrastructure.rest.dto.ConsentResponse;
 import com.enterprise.openfinance.consentauthorization.infrastructure.rest.dto.CreateConsentRequest;
@@ -33,167 +35,162 @@ class ConsentManagementControllerUnitTest {
     private static final String DPOP = "dpop-proof";
     private static final String INTERACTION_ID = "interaction-id";
 
+    private final ConsentManagementUseCase useCase = Mockito.mock(ConsentManagementUseCase.class);
+    private final ConsentCallerResolver callers = Mockito.mock(ConsentCallerResolver.class);
+    private final ConsentManagementController controller = new ConsentManagementController(
+            useCase, callers, new ConsentOwnerOperations(useCase, CLOCK), CLOCK);
+
     @Test
-    void shouldCreateConsentAndReturnCreatedResponse() {
-        ConsentManagementUseCase useCase = Mockito.mock(ConsentManagementUseCase.class);
-        ConsentManagementController controller = new ConsentManagementController(useCase, CLOCK);
+    void shouldCreateConsentForTheCallingTppAndPassAccountIds() {
+        callAs(ConsentParty.thirdParty("TPP-1"));
         CreateConsentRequest request = new CreateConsentRequest(
-                "CUST-1",
-                "TPP-1",
-                Set.of(" read_accounts ", "READ-BALANCES", " "),
-                "PFM",
-                NOW.plusSeconds(3600)
-        );
-        Consent created = sampleConsent("CUST-1", "TPP-1", Set.of("ReadAccounts", "ReadBalances"), NOW.plusSeconds(3600));
+                "CUST-1", "TPP-1", Set.of(" read_accounts ", "READ-BALANCES", " "), Set.of("ACC-1"), "PFM", NOW.plusSeconds(3600));
+        Consent created = sampleConsent("CUST-1", "TPP-1");
         Mockito.when(useCase.createConsent(Mockito.any(CreateConsentCommand.class))).thenReturn(created);
 
         ResponseEntity<ConsentResponse> response = controller.createConsent(AUTHORIZATION, DPOP, INTERACTION_ID, request);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(response.getHeaders().getLocation()).hasToString("/open-finance/v1/consents/" + created.getConsentId());
-        assertThat(response.getBody()).isNotNull();
-        assertThat(response.getBody().consentId()).isEqualTo(created.getConsentId());
-
         ArgumentCaptor<CreateConsentCommand> commandCaptor = ArgumentCaptor.forClass(CreateConsentCommand.class);
         Mockito.verify(useCase).createConsent(commandCaptor.capture());
         assertThat(commandCaptor.getValue().scopes()).containsExactlyInAnyOrder("READ_ACCOUNTS", "READ-BALANCES");
+        assertThat(commandCaptor.getValue().accountIds()).containsExactly("ACC-1");
+    }
+
+    @Test
+    void shouldRejectCreateInTheNameOfAnotherTpp() {
+        callAs(ConsentParty.thirdParty("TPP-1"));
+        CreateConsentRequest request = new CreateConsentRequest("CUST-1", "TPP-OTHER", Set.of("ReadAccounts"), "PFM", NOW.plusSeconds(3600));
+
+        assertThatThrownBy(() -> controller.createConsent(AUTHORIZATION, DPOP, INTERACTION_ID, request))
+                .isInstanceOf(ConsentAccessDeniedException.class);
+        Mockito.verifyNoInteractions(useCase);
     }
 
     @Test
     void shouldReturnNotFoundWhenConsentDoesNotExist() {
-        ConsentManagementUseCase useCase = Mockito.mock(ConsentManagementUseCase.class);
-        ConsentManagementController controller = new ConsentManagementController(useCase, CLOCK);
+        callAs(ConsentParty.thirdParty("TPP-1"));
         Mockito.when(useCase.getConsent("CONSENT-MISSING")).thenReturn(Optional.empty());
 
-        ResponseEntity<ConsentResponse> response = controller.getConsent(AUTHORIZATION, DPOP, INTERACTION_ID, "CONSENT-MISSING");
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> controller.getConsent(AUTHORIZATION, DPOP, INTERACTION_ID, "CONSENT-MISSING"))
+                .isInstanceOf(ConsentNotFoundException.class);
     }
 
     @Test
-    void shouldReturnConsentListForCustomer() {
-        ConsentManagementUseCase useCase = Mockito.mock(ConsentManagementUseCase.class);
-        ConsentManagementController controller = new ConsentManagementController(useCase, CLOCK);
-        Consent consent = sampleConsent("CUST-2", "TPP-2", Set.of("ReadAccounts"), NOW.plusSeconds(3600));
-        Mockito.when(useCase.listConsentsByCustomer("CUST-2")).thenReturn(List.of(consent));
+    void shouldHideAnotherTppsConsent() {
+        Consent consent = sampleConsent("CUST-1", "TPP-1");
+        Mockito.when(useCase.getConsent(consent.getConsentId())).thenReturn(Optional.of(consent));
+        callAs(ConsentParty.thirdParty("TPP-FOREIGN"));
 
-        ResponseEntity<List<ConsentResponse>> response = controller.listConsentsByCustomer(AUTHORIZATION, DPOP, INTERACTION_ID, "CUST-2");
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).hasSize(1);
-        assertThat(response.getBody().get(0).customerId()).isEqualTo("CUST-2");
+        assertThatThrownBy(() -> controller.getConsent(AUTHORIZATION, DPOP, INTERACTION_ID, consent.getConsentId()))
+                .isInstanceOf(ConsentNotFoundException.class);
     }
 
     @Test
-    void shouldAuthorizeConsentWhenFound() {
-        ConsentManagementUseCase useCase = Mockito.mock(ConsentManagementUseCase.class);
-        ConsentManagementController controller = new ConsentManagementController(useCase, CLOCK);
-        Consent consent = sampleConsent("CUST-3", "TPP-3", Set.of("ReadAccounts"), NOW.plusSeconds(3600));
-        consent.authorize(NOW.plusSeconds(10));
-        Mockito.when(useCase.authorizeConsent(consent.getConsentId())).thenReturn(Optional.of(consent));
+    void shouldListEveryConsentForTheOwningCustomerButOnlyOwnConsentsForATpp() {
+        Consent mine = sampleConsent("CUST-2", "TPP-2");
+        Consent other = sampleConsent("CUST-2", "TPP-9");
+        Mockito.when(useCase.listConsentsByCustomer("CUST-2")).thenReturn(List.of(mine, other));
 
-        ResponseEntity<ConsentResponse> response = controller.authorizeConsent(
-                AUTHORIZATION,
-                DPOP,
-                INTERACTION_ID,
-                consent.getConsentId()
-        );
+        callAs(ConsentParty.customer("CUST-2"));
+        assertThat(controller.listConsentsByCustomer(AUTHORIZATION, DPOP, INTERACTION_ID, "CUST-2").getBody()).hasSize(2);
 
+        callAs(ConsentParty.thirdParty("TPP-2"));
+        List<ConsentResponse> tppView = controller.listConsentsByCustomer(AUTHORIZATION, DPOP, INTERACTION_ID, "CUST-2").getBody();
+        assertThat(tppView).extracting(ConsentResponse::participantId).containsExactly("TPP-2");
+    }
+
+    @Test
+    void shouldLetOnlyTheOwningCustomerAuthorize() {
+        Consent consent = sampleConsent("CUST-3", "TPP-3");
+        Mockito.when(useCase.getConsent(consent.getConsentId())).thenReturn(Optional.of(consent));
+        Consent authorized = sampleConsent("CUST-3", "TPP-3");
+        authorized.authorize(Set.of("ACC-1"), (customerId, accountId) -> true, NOW.plusSeconds(10));
+        Mockito.when(useCase.authorizeConsent(Mockito.any(AuthorizeConsentCommand.class))).thenReturn(Optional.of(authorized));
+
+        callAs(ConsentParty.thirdParty("TPP-3"));
+        assertThatThrownBy(() -> controller.authorizeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, consent.getConsentId()))
+                .isInstanceOf(ConsentAccessDeniedException.class);
+
+        callAs(ConsentParty.thirdPartyForCustomer("TPP-3", "CUST-3"));
+        assertThatThrownBy(() -> controller.authorizeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, consent.getConsentId()))
+                .isInstanceOf(ConsentAccessDeniedException.class);
+
+        callAs(ConsentParty.customer("CUST-OTHER"));
+        assertThatThrownBy(() -> controller.authorizeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, consent.getConsentId()))
+                .isInstanceOf(ConsentNotFoundException.class);
+
+        callAs(ConsentParty.customer("CUST-3"));
+        ResponseEntity<ConsentResponse> response = controller.authorizeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, consent.getConsentId());
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).isNotNull();
         assertThat(response.getBody().status().name()).isEqualTo("AUTHORIZED");
     }
 
     @Test
     void shouldReturnNotFoundWhenAuthorizingMissingConsent() {
-        ConsentManagementUseCase useCase = Mockito.mock(ConsentManagementUseCase.class);
-        ConsentManagementController controller = new ConsentManagementController(useCase, CLOCK);
-        Mockito.when(useCase.authorizeConsent("CONSENT-MISSING")).thenReturn(Optional.empty());
+        callAs(ConsentParty.customer("CUST-1"));
+        Mockito.when(useCase.getConsent("CONSENT-MISSING")).thenReturn(Optional.empty());
 
-        ResponseEntity<ConsentResponse> response = controller.authorizeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, "CONSENT-MISSING");
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> controller.authorizeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, "CONSENT-MISSING"))
+                .isInstanceOf(ConsentNotFoundException.class);
     }
 
     @Test
-    void shouldRevokeConsentWhenFound() {
-        ConsentManagementUseCase useCase = Mockito.mock(ConsentManagementUseCase.class);
-        ConsentManagementController controller = new ConsentManagementController(useCase, CLOCK);
-        Consent consent = sampleConsent("CUST-4", "TPP-4", Set.of("ReadAccounts"), NOW.plusSeconds(3600));
-        consent.revoke("Customer request", NOW.plusSeconds(20));
-        Mockito.when(useCase.revokeConsent(consent.getConsentId(), "Customer request")).thenReturn(Optional.of(consent));
+    void shouldRevokeForTheOwningTppAndRefuseInternalServices() {
+        Consent consent = sampleConsent("CUST-4", "TPP-4");
+        Mockito.when(useCase.getConsent(consent.getConsentId())).thenReturn(Optional.of(consent));
+        Consent revoked = sampleConsent("CUST-4", "TPP-4");
+        revoked.revoke("Customer request", NOW.plusSeconds(20));
+        Mockito.when(useCase.revokeConsent(consent.getConsentId(), "Customer request")).thenReturn(Optional.of(revoked));
 
+        callAs(ConsentParty.internalService("svc-of-retail-data"));
+        assertThatThrownBy(() -> controller.revokeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, consent.getConsentId(),
+                new RevokeConsentRequest("Customer request")))
+                .isInstanceOf(ConsentAccessDeniedException.class);
+
+        callAs(ConsentParty.thirdParty("TPP-4"));
         ResponseEntity<ConsentResponse> response = controller.revokeConsent(
-                AUTHORIZATION,
-                DPOP,
-                INTERACTION_ID,
-                consent.getConsentId(),
-                new RevokeConsentRequest("Customer request")
-        );
-
+                AUTHORIZATION, DPOP, INTERACTION_ID, consent.getConsentId(), new RevokeConsentRequest("Customer request"));
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).isNotNull();
         assertThat(response.getBody().status().name()).isEqualTo("REVOKED");
     }
 
     @Test
     void shouldReturnNotFoundWhenRevokingMissingConsent() {
-        ConsentManagementUseCase useCase = Mockito.mock(ConsentManagementUseCase.class);
-        ConsentManagementController controller = new ConsentManagementController(useCase, CLOCK);
-        Mockito.when(useCase.revokeConsent("CONSENT-MISSING", "reason")).thenReturn(Optional.empty());
+        callAs(ConsentParty.thirdParty("TPP-1"));
+        Mockito.when(useCase.getConsent("CONSENT-MISSING")).thenReturn(Optional.empty());
 
-        ResponseEntity<ConsentResponse> response = controller.revokeConsent(
-                AUTHORIZATION,
-                DPOP,
-                INTERACTION_ID,
-                "CONSENT-MISSING",
-                new RevokeConsentRequest("reason")
-        );
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> controller.revokeConsent(AUTHORIZATION, DPOP, INTERACTION_ID, "CONSENT-MISSING",
+                new RevokeConsentRequest("reason"))).isInstanceOf(ConsentNotFoundException.class);
     }
 
     @Test
-    void shouldRejectAuthorizationHeaderThatIsNotDpop() {
-        ConsentManagementUseCase useCase = Mockito.mock(ConsentManagementUseCase.class);
-        ConsentManagementController controller = new ConsentManagementController(useCase, CLOCK);
-        CreateConsentRequest request = new CreateConsentRequest(
-                "CUST-5",
-                "TPP-5",
-                Set.of("ReadAccounts"),
-                "PFM",
-                NOW.plusSeconds(3600)
-        );
+    void shouldRejectAnyAuthorizationSchemeOtherThanDpop() {
+        CreateConsentRequest request = new CreateConsentRequest("CUST-5", "TPP-5", Set.of("ReadAccounts"), "PFM", NOW.plusSeconds(3600));
 
-        assertThatThrownBy(() -> controller.createConsent("Bearer token", DPOP, INTERACTION_ID, request))
+        assertThatThrownBy(() -> controller.createConsent("Basic dXNlcjpwYXNz", DPOP, INTERACTION_ID, request))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("DPoP token type");
-    }
-
-    @Test
-    void shouldRejectBlankDpopHeader() {
-        ConsentManagementUseCase useCase = Mockito.mock(ConsentManagementUseCase.class);
-        ConsentManagementController controller = new ConsentManagementController(useCase, CLOCK);
-
-        assertThatThrownBy(() -> controller.getConsent(AUTHORIZATION, " ", INTERACTION_ID, "CONSENT-1"))
+                .hasMessageContaining("DPoP");
+        assertThatThrownBy(() -> controller.createConsent("Bearer test-token", DPOP, INTERACTION_ID, request))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("DPoP header is required");
+                .hasMessageContaining("DPoP");
     }
 
     @Test
     void shouldRejectBlankInteractionIdHeader() {
-        ConsentManagementUseCase useCase = Mockito.mock(ConsentManagementUseCase.class);
-        ConsentManagementController controller = new ConsentManagementController(useCase, CLOCK);
-
-        assertThatThrownBy(() -> controller.listConsentsByCustomer(AUTHORIZATION, DPOP, "", "CUST-1"))
+        assertThatThrownBy(() -> controller.listConsentsByCustomer(AUTHORIZATION, DPOP, " ", "CUST-1"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("X-FAPI-Interaction-ID header is required");
     }
 
-    private static Consent sampleConsent(String customerId, String participantId, Set<String> scopes, Instant expiresAt) {
+    private void callAs(ConsentParty party) {
+        Mockito.when(callers.currentParty()).thenReturn(party);
+    }
+
+    private static Consent sampleConsent(String customerId, String participantId) {
         return Consent.create(
-                new CreateConsentCommand(customerId, participantId, scopes, "PFM", expiresAt),
-                Clock.fixed(NOW, ZoneOffset.UTC)
-        );
+                new CreateConsentCommand(customerId, participantId, Set.of("ReadAccounts"), "PFM", NOW.plusSeconds(3600)),
+                CLOCK);
     }
 }

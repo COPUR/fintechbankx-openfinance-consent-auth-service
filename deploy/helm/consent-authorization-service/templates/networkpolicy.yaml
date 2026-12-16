@@ -1,0 +1,99 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+{{- if not $np.dataSubnetCidrs }}
+{{- fail "networkPolicy.dataSubnetCidrs is required when networkPolicy.enabled: the VPC data subnet CIDRs for Aurora (5432) and MSK (9098)" }}
+{{- end }}
+{{- range $np.dataSubnetCidrs }}
+{{- if hasSuffix "/0" (toString .) }}
+{{- fail (printf "networkPolicy.dataSubnetCidrs must not contain %s: list the data subnets, not every address" (toString .)) }}
+{{- end }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "consent.name" . }}
+  namespace: {{ include "consent.namespace" . | quote }}
+  labels:
+    {{- include "consent.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "consent.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        {{- range $np.ingressNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+        {{- end }}
+      ports:
+        - port: {{ .Values.service.port | int }}
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.monitoringNamespace | quote }}
+      ports:
+        - port: {{ .Values.service.managementPort | int }}
+          protocol: TCP
+        - port: 15020   # Istio merged Prometheus metrics
+          protocol: TCP
+        - port: 15090   # Envoy metrics
+          protocol: TCP
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.istioNamespace | quote }}
+      ports:
+        - port: 15012
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.observabilityNamespace | quote }}
+      ports:
+        - port: 4317
+          protocol: TCP
+        - port: 4318
+          protocol: TCP
+    - to:
+        {{- range $np.dataSubnetCidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - port: 5432
+          protocol: TCP
+        - port: 9098    # MSK IAM listener
+          protocol: TCP
+    {{- if eq .Values.kafka.profile "strimzi" }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.strimziNamespace | quote }}
+      ports:
+        - port: 9093
+          protocol: TCP
+    {{- end }}
+    - to:
+        {{- range $np.httpsEgressCidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - port: 443
+          protocol: TCP
+{{- end }}

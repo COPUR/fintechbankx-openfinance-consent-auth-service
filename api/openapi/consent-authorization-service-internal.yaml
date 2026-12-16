@@ -1,0 +1,499 @@
+openapi: 3.0.3
+info:
+  title: Consent and Authorization Service internal and first-party API
+  version: 0.1.0
+  description: >-
+    Bearer API of svc-of-consent-authorization for callers inside FinTechBankX.
+    The platform applies DPoP by path: everything under /open-finance/v1 is
+    TPP-facing and needs DPoP (see consent-authorization-service.yaml), while
+    internal client-credentials callers and first-party channels use /api/v1 with a
+    plain Bearer token. Tokens come from Keycloak realm fintechbankx; issuer and
+    audience (svc-of-consent-authorization) are validated, and the service mesh
+    (mTLS) binds the calling workload. Not routed through the external gateway.
+servers:
+  - url: http://consent-authorization-service.open-finance.svc.cluster.local:8080/api/v1
+paths:
+  /consents/{ConsentId}:
+    get:
+      summary: Consent check for payment services
+      description: >-
+        Minimal view a payment service needs before acting under a consent. The
+        token needs realm role service and an azp listed in
+        openfinance.consent.service-callers (by default
+        svc-pay-bulk-orchestration and svc-pay-recurring-mandates, the confirmed
+        callers; others are added by configuration once confirmed). Any consent id
+        may be read by these callers.
+      operationId: getConsentServiceView
+      tags:
+        - Service consent check
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConsentId'
+        - $ref: '#/components/parameters/InteractionId'
+      responses:
+        '200':
+          description: Consent service view
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsentServiceView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Missing or invalid token (including a token for another audience)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Caller is not an allow-listed service
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Consent not found
+  /consents:
+    get:
+      summary: List the signed-in customer's consents
+      description: First-party channels only (azp in openfinance.consent.first-party-clients).
+      operationId: listCustomerConsents
+      tags:
+        - First-party consents
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/InteractionId'
+        - name: customerId
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The customer's consents; empty when customerId is not the signed-in customer
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ConsentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          description: Caller is not a first-party channel
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /consents/{ConsentId}/authorize:
+    post:
+      summary: Customer authorizes a consent and selects its accounts
+      description: >-
+        Only the owning customer, through a first-party channel, authorizes. The
+        body carries the accounts the customer selected; they must be held by the
+        customer (openfinance.consent.account-ownership.mode), must be among the
+        TPP's requestedAccountIds when it requested any, and at least one is
+        required for account-reading scopes (ReadAccounts, ReadBalances,
+        ReadTransactions, ReadBeneficiaries, ReadDirectDebits, ReadStandingOrders,
+        ReadParties, ReadScheduledPayments, ReadMetadata). Only this selection is
+        bound and published; an empty selection means no account access.
+        fullBalances (optional) is the customer's explicit permission to show full
+        balance amounts; it needs the ReadBalances scope. Absent, null or false
+        means balances stay masked. Repeating the same selection and the same
+        fullBalances is a no-op; a different selection or a different fullBalances
+        on an authorized consent is 409. The consent's vrpControlParameters or
+        bulkFileDeclaration (declared by the TPP at creation, returned in
+        ConsentResponse so the channel can show them) are what the customer
+        authorises; the body cannot set or change them.
+      operationId: authorizeCustomerConsent
+      tags:
+        - First-party consents
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConsentId'
+        - $ref: '#/components/parameters/InteractionId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthorizeConsentRequest'
+      responses:
+        '200':
+          description: Consent authorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsentResponse'
+        '400':
+          description: >-
+            Invalid selection: none for an account-reading consent or for a TPP
+            request of accounts, or an account the TPP did not request; or
+            fullBalances true on a consent without the ReadBalances scope
+            (message "fullBalances requires the ReadBalances scope")
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Caller is not a first-party channel acting for the owning customer, or a
+            selected account is not held by the customer (code ACCOUNT_NOT_PERMITTED)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            Consent not found or not the customer's; both answer the same body
+            (code NOT_FOUND, message "consent not found").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            Consent cannot be authorized in its current state (revoked, expired, or
+            already authorized with a different selection or a different
+            fullBalances)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >-
+            Account ownership could not be verified (directory mode, fail closed;
+            code ACCOUNT_DIRECTORY_UNAVAILABLE); retry later
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /consents/{ConsentId}/revoke:
+    patch:
+      summary: Customer revokes a consent
+      operationId: revokeCustomerConsent
+      tags:
+        - First-party consents
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConsentId'
+        - $ref: '#/components/parameters/InteractionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - reason
+              properties:
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Consent revoked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          description: Caller is not a first-party channel acting for the owning customer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            Consent not found or not the customer's; both answer the same body
+            (code NOT_FOUND, message "consent not found").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+components:
+  responses:
+    BadRequest:
+      description: >-
+        Malformed request: a required field, header or parameter is missing or blank,
+        the body is not valid JSON, or a value has the wrong type. The message names
+        the field, header or parameter only, never the submitted value.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  parameters:
+    ConsentId:
+      name: ConsentId
+      in: path
+      required: true
+      schema:
+        type: string
+    InteractionId:
+      name: X-FAPI-Interaction-ID
+      in: header
+      required: false
+      description: Correlation id propagated into logs and outbox events and echoed back; generated when absent.
+      schema:
+        type: string
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ConsentServiceView:
+      type: object
+      required:
+        - consentId
+        - participantId
+        - customerId
+        - scopes
+        - accountIds
+        - status
+        - expiresAt
+        - usable
+      properties:
+        consentId:
+          type: string
+        participantId:
+          type: string
+          description: Keycloak client id of the TPP the consent was granted to.
+        customerId:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        accountIds:
+          type: array
+          description: >-
+            Internal account ids the customer selected when authorizing; the consent
+            covers these and no others. Empty means no account access.
+          uniqueItems: true
+          items:
+            type: string
+        fullBalancesGranted:
+          type: boolean
+          default: false
+          description: >-
+            True only when the customer explicitly allowed full balance amounts when
+            authorizing. Absent or false means balances are masked.
+        vrpControlParameters:
+          $ref: '#/components/schemas/VrpControlParameters'
+        bulkFileDeclaration:
+          $ref: '#/components/schemas/BulkFileDeclaration'
+        status:
+          type: string
+          enum: [PENDING, AUTHORIZED, REVOKED, EXPIRED]
+          description: An AUTHORIZED consent past expiresAt is reported as EXPIRED.
+        expiresAt:
+          type: string
+          format: date-time
+        usable:
+          type: boolean
+          description: True only when status is AUTHORIZED and expiresAt is in the future.
+    ConsentResponse:
+      type: object
+      properties:
+        consentId:
+          type: string
+        customerId:
+          type: string
+        participantId:
+          type: string
+        status:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        accountIds:
+          type: array
+          description: Accounts the customer selected; empty means no account access.
+          uniqueItems: true
+          items:
+            type: string
+        requestedAccountIds:
+          type: array
+          description: Accounts the TPP requested at creation; not a grant.
+          uniqueItems: true
+          items:
+            type: string
+        fullBalancesGranted:
+          type: boolean
+          readOnly: true
+          default: false
+          description: >-
+            Read-only. True only when the customer explicitly allowed full balance
+            amounts when authorizing (requires the ReadBalances scope). Absent or
+            false means balances are masked. Only the customer sets it, in the
+            first-party channel (POST /api/v1/consents/{ConsentId}/authorize); a TPP
+            never can.
+        vrpControlParameters:
+          $ref: '#/components/schemas/VrpControlParameters'
+        bulkFileDeclaration:
+          $ref: '#/components/schemas/BulkFileDeclaration'
+        purpose:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        authorizedAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: string
+          format: date-time
+        revocationReason:
+          type: string
+        active:
+          type: boolean
+    AuthorizeConsentRequest:
+      type: object
+      properties:
+        accountIds:
+          type: array
+          description: >-
+            Internal account ids (never raw account numbers) the customer selected.
+            Omitted or empty means no account access.
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        fullBalances:
+          type: boolean
+          nullable: true
+          default: false
+          description: >-
+            Optional. True only when the customer explicitly allows full balance
+            amounts for this consent; requires the ReadBalances scope (400
+            otherwise). Absent, null or false means balances stay masked. Fixed once
+            the consent is authorized.
+    Amount:
+      type: string
+      pattern: '^[0-9]{1,15}(\.[0-9]{1,4})?$'
+      description: >-
+        Decimal amount as a string, without sign or exponent, greater than zero and
+        with no more decimal places than the currency's ISO 4217 minor units (AED 2,
+        KWD 3, JPY 0). Responses carry it at exactly those minor units ("500" is
+        returned as "500.00" for AED).
+      example: '500.00'
+    Currency:
+      type: string
+      pattern: '^[A-Z]{3}$'
+      description: ISO 4217 currency code with minor units (for example AED); XAU, XXX and unknown codes are refused.
+      example: AED
+    VrpControlParameters:
+      type: object
+      description: >-
+        Optional, only with the InitiateVRP scope and never together with
+        bulkFileDeclaration. Limits of the variable recurring payments the consent
+        allows, declared by the TPP at creation and authorised by the customer as
+        declared. Fixed from creation. In responses the key is absent when the consent
+        declares none (never null); periodicLimits come in period-length order (Day
+        first).
+      required:
+        - maximumIndividualAmount
+        - currency
+        - periodicLimits
+        - validFrom
+        - validTo
+      properties:
+        maximumIndividualAmount:
+          allOf:
+            - $ref: '#/components/schemas/Amount'
+          description: Most a single payment may be.
+        currency:
+          allOf:
+            - $ref: '#/components/schemas/Currency'
+          description: Currency of every amount in these parameters.
+        periodicLimits:
+          type: array
+          minItems: 1
+          maxItems: 6
+          description: At most one limit per periodType; each amount is at least maximumIndividualAmount.
+          items:
+            $ref: '#/components/schemas/VrpPeriodicLimit'
+        validFrom:
+          type: string
+          format: date-time
+          description: Start of the payments' validity; before validTo. It may be before the consent is created; no payment runs before the customer authorises.
+        validTo:
+          type: string
+          format: date-time
+          description: End of the payments' validity; not after the consent's expiresAt.
+    VrpPeriodicLimit:
+      type: object
+      required:
+        - periodType
+        - periodAlignment
+        - amount
+      properties:
+        periodType:
+          type: string
+          enum: [Day, Week, Fortnight, Month, Half-year, Year]
+        periodAlignment:
+          type: string
+          enum: [Consent, Calendar]
+          description: >-
+            Consent: periods run from validFrom. Calendar: periods follow calendar
+            boundaries (day, week, month, half-year, year).
+        amount:
+          allOf:
+            - $ref: '#/components/schemas/Amount'
+          description: Most that may be paid in one period, in the parameters' currency.
+    BulkFileDeclaration:
+      type: object
+      description: >-
+        Optional, only with the InitiateBulkPayments scope and never together with
+        vrpControlParameters. The bulk payment file the customer authorises, declared
+        by the TPP at creation; the bulk payment must match it. Fixed from creation.
+        In responses the key is absent when the consent declares none (never null).
+      required:
+        - fileHash
+        - fileType
+        - transactionCount
+        - controlSum
+        - currency
+      properties:
+        fileHash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: SHA-256 digest of the file as 64 lowercase hex characters.
+        fileType:
+          type: string
+          enum: [CSV, JSON, PAIN.001]
+        transactionCount:
+          type: integer
+          format: int32
+          minimum: 1
+          description: Number of payments in the file (a JSON integer).
+        controlSum:
+          allOf:
+            - $ref: '#/components/schemas/Amount'
+          description: Sum of all payment amounts in the file.
+        currency:
+          $ref: '#/components/schemas/Currency'
+    ErrorResponse:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        interactionId:
+          type: string
+        timestamp:
+          type: string
+          format: date-time

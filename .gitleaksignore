@@ -1,1 +1,1 @@
-src/test/java/com/enterprise/openfinance/consentauthorization/jwtlifecycle/infrastructure/integration/InternalSystemSecretApiIntegrationTest.java:generic-api-key:24
+# Prefer an inline gitleaks:allow comment on test fixture lines; file:rule:line entries go stale when lines move.

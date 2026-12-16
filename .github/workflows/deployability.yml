@@ -1,0 +1,130 @@
+name: Deployability
+
+# Proves every change still produces a runnable image, valid deployment
+# manifests and a working monolith-to-service data split. Nothing is pushed or
+# applied from here.
+
+on:
+  pull_request:
+    branches: [main, dev, staging]
+  push:
+    branches: [main, dev, staging]
+
+permissions:
+  contents: read
+
+jobs:
+  container:
+    name: deploy/container-image
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build --tag consent-authorization-service:${{ github.sha }} .
+      - name: Image runs as non-root
+        run: |
+          user="$(docker image inspect --format '{{.Config.User}}' consent-authorization-service:${{ github.sha }})"
+          echo "image user: $user"
+          test "$user" = "10001:10001"
+
+  helm:
+    name: deploy/helm
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    # bash -eo pipefail for every run step: a failing command inside a pipe fails the step.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.3
+      # The manifest assertions parse rendered YAML with PyYAML: pinned here rather than relying on
+      # what the runner image happens to ship.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PyYAML for the manifest assertions
+        run: python -m pip install pyyaml==6.0.2
+      - name: Lint, render and assert the chart (mesh labels, network policy, RDS TLS)
+        # Shared with .gitlab-ci.yml (deploy/helm) so both CI systems run the same checks.
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+        run: scripts/ci/helm-chart-checks.sh
+
+  terraform:
+    name: deploy/terraform
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    defaults:
+      run:
+        working-directory: deploy/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+      - name: JDBC output verifies the server certificate against the mounted RDS CA bundle
+        run: |
+          if grep -n "sslmode=require" outputs.tf; then
+            echo "JDBC outputs must use sslmode=verify-full, not sslmode=require"; exit 1
+          fi
+          test "$(grep -c 'sslmode=verify-full&sslrootcert=/etc/fintechbankx/rds-ca/global-bundle.pem"' outputs.tf)" -eq 1
+
+  data-split:
+    name: deploy/data-split-rehearsal
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: backfill
+          # A throwaway CI database that trusts its clients for this job only, so no credential is written here.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          # Loopback only, on a port the runner picks: the shared fbx-ci Docker host reaches it, nothing else does.
+          - "127.0.0.1::5432"
+        options: >-
+          --health-cmd "pg_isready -U backfill"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      # The monolith's account bindings live in the data services' MongoDB.
+      mongo:
+        image: mongo:7.0
+        ports:
+          # Loopback only, on a port the runner picks: the shared fbx-ci Docker host reaches it, nothing else does.
+          - "127.0.0.1::27017"
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping: 1})'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: backfill
+    steps:
+      - uses: actions/checkout@v4
+      - name: Point the tests at this job's service ports
+        # The self-hosted runners share one Docker host, so each service gets a free host port.
+        run: |
+          echo "PGPORT=${{ job.services.postgres.ports['5432'] }}" >> "$GITHUB_ENV"
+          echo "MONGO_URI=mongodb://localhost:${{ job.services.mongo.ports['27017'] }}/" >> "$GITHUB_ENV"
+
+      # A managed Python, as in the helm job: the self-hosted runner's system Python refuses pip installs (PEP 668).
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the MongoDB driver used by db/backfill/export_mongo_bindings.py
+        run: python -m pip install pymongo==4.10.1
+      - name: PostgreSQL client (hosted runners ship one; the self-hosted runner does not)
+        run: |
+          command -v psql >/dev/null || {
+            sudo apt-get -qq -o DPkg::Lock::Timeout=300 update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get -qq -o DPkg::Lock::Timeout=300 install -y postgresql-client >/dev/null
+          }
+          psql --version
+      - name: Rehearse the consent data split (roles, Mongo bindings, re-runs, conflicts, reconciliation)
+        run: scripts/migration/verify-backfill.sh

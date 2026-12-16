@@ -1,0 +1,8 @@
+# Accepted breaking findings for svc-of-consent-authorization.yaml (scripts/ci/asyncapi-breaking.mjs).
+# One topic per aggregate (ADR-019 sections 1 and 8, owner decision 2026-10-08): the four per-event
+# channels move to evt.of.consent.v1. Nothing was ever published to the per-event topics, so there is no
+# dual-publish; the spec stays 1.0.0 because it is not on the catalog's main.
+removed-channel evt.of.consent.created.v1  # pre-release: not on catalog main; moved to evt.of.consent.v1 (ADR-019)
+removed-channel evt.of.consent.authorized.v1  # pre-release: not on catalog main; moved to evt.of.consent.v1 (ADR-019)
+removed-channel evt.of.consent.revoked.v1  # pre-release: not on catalog main; moved to evt.of.consent.v1 (ADR-019)
+removed-channel evt.of.consent.expired.v1  # pre-release: not on catalog main; moved to evt.of.consent.v1 (ADR-019)

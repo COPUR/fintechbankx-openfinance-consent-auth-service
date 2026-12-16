@@ -1,0 +1,25 @@
+{{- $url := required "config.DB_URL is required (deploy/terraform output jdbc_url)" .Values.config.DB_URL }}
+{{- /* Aurora's certificate is verified against the platform RDS CA bundle (platform contract,
+       Database CA bundle); the URL is parsed strictly and nothing else in config may reach
+       the datasource (_helpers.tpl). */}}
+{{- $root := printf "%s/%s" .Values.databaseCaBundle.mountPath .Values.databaseCaBundle.key }}
+{{- include "consent.strictJdbcUrl" (dict "key" "DB_URL" "url" $url "root" $root) }}
+{{- include "consent.refuseDatasourceOverrides" (dict "config" .Values.config "urlKeys" (list "DB_URL")) }}
+{{- include "consent.refuseConfigOverrides" (dict "config" .Values.config "extraEnv" .Values.extraEnv) }}
+{{- $_ := required "config.DPOP_PUBLIC_BASE_URL is required (public gateway origin TPPs sign in DPoP htu)" .Values.config.DPOP_PUBLIC_BASE_URL }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "consent.name" . }}
+  namespace: {{ include "consent.namespace" . | quote }}
+  labels:
+    {{- include "consent.labels" . | nindent 4 }}
+data:
+  # aws runs the startup TLS assertion (AwsTransportSecurityConfiguration): DB_URL verified
+  # against DATABASE_CA_BUNDLE, Kafka SASL_SSL or SSL (never PLAINTEXT).
+  SPRING_PROFILES_ACTIVE: {{ printf "aws,%s" (include "consent.kafkaProfile" .) | quote }}
+  # Flyway runs only in the migration Job, as the schema owner; the runtime role owns nothing.
+  SPRING_FLYWAY_ENABLED: "false"
+  {{- range $key, $value := .Values.config }}
+  {{ $key | quote }}: {{ $value | quote }}
+  {{- end }}

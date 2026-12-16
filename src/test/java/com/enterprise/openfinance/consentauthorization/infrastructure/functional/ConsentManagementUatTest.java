@@ -9,20 +9,17 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
-import org.springframework.boot.autoconfigure.data.mongo.MongoDataAutoConfiguration;
-import org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration;
-import org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration;
 import org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceTransactionManagerAutoConfiguration;
-import org.springframework.boot.autoconfigure.mongo.MongoAutoConfiguration;
 import org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration;
-import org.springframework.boot.autoconfigure.security.oauth2.resource.servlet.OAuth2ResourceServerAutoConfiguration;
-import org.springframework.boot.autoconfigure.security.servlet.SecurityAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
+import org.springframework.context.annotation.FilterType;
+import org.springframework.context.annotation.Import;
+import com.enterprise.openfinance.consentauthorization.infrastructure.security.DpopTestSupport;
 import org.springframework.context.annotation.Primary;
 
 import java.nio.charset.StandardCharsets;
@@ -47,11 +44,18 @@ import static org.hamcrest.Matchers.notNullValue;
         classes = ConsentManagementUatTest.TestApplication.class,
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
-                "spring.autoconfigure.exclude=org.springframework.boot.actuate.autoconfigure.security.servlet.ManagementWebSecurityAutoConfiguration",
-                "openfinance.internal.secrets.storage=memory"
+                "spring.profiles.active=test",
+                "openfinance.consent.persistence.mode=inmemory",
+                "openfinance.outbox.enabled=false",
+                "openfinance.internal.tokens.storage=memory",
+                "openfinance.internal.secrets.storage=memory",
+                // TPPs sign the gateway origin, not the pod address.
+                "openfinance.security.dpop.public-base-url=" + ConsentManagementUatTest.PUBLIC_BASE_URL
         }
 )
 class ConsentManagementUatTest {
+
+    static final String PUBLIC_BASE_URL = "https://api.uat.example";
 
     private static final Instant INITIAL_TIME = Instant.parse("2026-02-09T10:00:00Z");
 
@@ -71,7 +75,7 @@ class ConsentManagementUatTest {
 
     @Test
     void shouldCompleteConsentLifecycleForUserJourney() {
-        Response created = baseRequest()
+        Response created = tpp("tpp.TPP-UAT-01", "POST", path("/open-finance/v1/consents"))
                 .body("""
                         {
                           "customerId": "CUST-UAT-1001",
@@ -92,15 +96,17 @@ class ConsentManagementUatTest {
 
         String consentId = created.jsonPath().getString("consentId");
 
-        baseRequest()
+        psu("CUST-UAT-1001")
+                .contentType("application/json")
+                .body("{\"accountIds\":[\"ACC-UAT-1\"]}")
                 .when()
-                .post("/open-finance/v1/consents/{consentId}/authorize", consentId)
+                .post("/api/v1/consents/{consentId}/authorize", consentId)
                 .then()
                 .statusCode(200)
                 .body("status", equalTo("AUTHORIZED"))
                 .body("active", equalTo(true));
 
-        baseRequest()
+        tpp("tpp.TPP-UAT-01", "PATCH", path("/open-finance/v1/consents/{consentId}/revoke", consentId))
                 .body("""
                         {"reason":"Customer ended sharing"}
                         """)
@@ -112,7 +118,7 @@ class ConsentManagementUatTest {
                 .body("revocationReason", equalTo("Customer ended sharing"))
                 .body("active", equalTo(false));
 
-        baseRequest()
+        tpp("tpp.TPP-UAT-01", "GET", path("/open-finance/v1/consents/{consentId}", consentId))
                 .when()
                 .get("/open-finance/v1/consents/{consentId}", consentId)
                 .then()
@@ -123,7 +129,7 @@ class ConsentManagementUatTest {
 
     @Test
     void shouldRejectInvalidPermissionAsBadRequest() {
-        baseRequest()
+        tpp("tpp.TPP-UAT-02", "POST", path("/open-finance/v1/consents"))
                 .body("""
                         {
                           "customerId": "CUST-UAT-1002",
@@ -143,7 +149,7 @@ class ConsentManagementUatTest {
 
     @Test
     void shouldReturnConflictForExpiredConsentAuthorizationAndPersistExpiredState() {
-        Response created = baseRequest()
+        Response created = tpp("tpp.TPP-UAT-03", "POST", path("/open-finance/v1/consents"))
                 .body("""
                         {
                           "customerId": "CUST-UAT-1003",
@@ -163,15 +169,17 @@ class ConsentManagementUatTest {
         String consentId = created.jsonPath().getString("consentId");
         mutableClock.setInstant(mutableClock.instant().plus(31, ChronoUnit.SECONDS));
 
-        baseRequest()
+        psu("CUST-UAT-1003")
+                .contentType("application/json")
+                .body("{\"accountIds\":[\"ACC-UAT-1\"]}")
                 .when()
-                .post("/open-finance/v1/consents/{consentId}/authorize", consentId)
+                .post("/api/v1/consents/{consentId}/authorize", consentId)
                 .then()
                 .statusCode(409)
                 .body("code", equalTo("CONFLICT"))
                 .body("message", containsString("expired"));
 
-        baseRequest()
+        tpp("tpp.TPP-UAT-03", "GET", path("/open-finance/v1/consents/{consentId}", consentId))
                 .when()
                 .get("/open-finance/v1/consents/{consentId}", consentId)
                 .then()
@@ -182,7 +190,7 @@ class ConsentManagementUatTest {
 
     @Test
     void shouldCompletePkceAuthorizationCodeJourney() throws Exception {
-        Response created = baseRequest()
+        Response created = tpp("tpp.TPP-UAT-PKCE", "POST", path("/open-finance/v1/consents"))
                 .body("""
                         {
                           "customerId": "CUST-UAT-PKCE",
@@ -201,9 +209,11 @@ class ConsentManagementUatTest {
 
         String consentId = created.jsonPath().getString("consentId");
 
-        baseRequest()
+        psu("CUST-UAT-PKCE")
+                .contentType("application/json")
+                .body("{\"accountIds\":[\"ACC-UAT-1\"]}")
                 .when()
-                .post("/open-finance/v1/consents/{consentId}/authorize", consentId)
+                .post("/api/v1/consents/{consentId}/authorize", consentId)
                 .then()
                 .statusCode(200);
 
@@ -216,7 +226,7 @@ class ConsentManagementUatTest {
                 .accept("*/*")
                 .redirects().follow(false)
                 .queryParam("response_type", "code")
-                .queryParam("client_id", "uat-mobile-client")
+                .queryParam("client_id", "TPP-UAT-PKCE")
                 .queryParam("redirect_uri", "https://tpp.example/callback")
                 .queryParam("scope", "ReadAccounts ReadBalances")
                 .queryParam("state", "uat-state")
@@ -239,7 +249,7 @@ class ConsentManagementUatTest {
                 .formParam("grant_type", "authorization_code")
                 .formParam("code", code)
                 .formParam("code_verifier", verifier)
-                .formParam("client_id", "uat-mobile-client")
+                .formParam("client_id", "TPP-UAT-PKCE")
                 .formParam("redirect_uri", "https://tpp.example/callback")
                 .when()
                 .post("/oauth2/token")
@@ -250,32 +260,47 @@ class ConsentManagementUatTest {
                 .body("token_type", equalTo("Bearer"));
     }
 
-    private RequestSpecification baseRequest() {
+    private RequestSpecification tpp(String token, String method, String path) {
+        String proof = DpopTestSupport.proof(DpopTestSupport.holderKey(), method, PUBLIC_BASE_URL + path,
+                token, mutableClock.instant(), UUID.randomUUID().toString());
         return given()
                 .contentType("application/json")
                 .accept("application/json")
-                .header("Authorization", "DPoP uat-token")
-                .header("DPoP", "uat-dpop-proof")
+                .header("Authorization", "DPoP " + token)
+                .header("DPoP", proof)
                 .header("X-FAPI-Interaction-ID", UUID.randomUUID().toString());
+    }
+
+    private RequestSpecification psu(String customerId) {
+        return given()
+                .contentType("application/json")
+                .accept("application/json")
+                .header("Authorization", "Bearer psu." + customerId)
+                .header("X-FAPI-Interaction-ID", UUID.randomUUID().toString());
+    }
+
+    private static String path(String template, String... values) {
+        String result = template;
+        for (String value : values) {
+            result = result.replaceFirst("\\{[^}]+}", value);
+        }
+        return result;
     }
 
     @SpringBootConfiguration
     @EnableAutoConfiguration(exclude = {
-            SecurityAutoConfiguration.class,
-            OAuth2ResourceServerAutoConfiguration.class,
             DataSourceAutoConfiguration.class,
             DataSourceTransactionManagerAutoConfiguration.class,
             HibernateJpaAutoConfiguration.class,
-            FlywayAutoConfiguration.class,
-            MongoAutoConfiguration.class,
-            MongoDataAutoConfiguration.class,
-            RedisAutoConfiguration.class,
-            RedisRepositoriesAutoConfiguration.class
+            FlywayAutoConfiguration.class
     })
     @ComponentScan(basePackages = {
             "com.enterprise.openfinance.consentauthorization.application",
             "com.enterprise.openfinance.consentauthorization.infrastructure"
-    })
+    },
+            // Other tests' nested @SpringBootConfiguration classes live in these packages too.
+            excludeFilters = @ComponentScan.Filter(type = FilterType.ANNOTATION, classes = SpringBootConfiguration.class))
+    @Import(DpopTestSupport.TestTokens.class)
     static class TestApplication {
 
         @Bean

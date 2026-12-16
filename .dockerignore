@@ -1,0 +1,13 @@
+.git
+.github
+.gradle
+**/build
+docs
+deploy
+db
+api
+scripts
+infra
+infrastructure
+src/test
+*.md

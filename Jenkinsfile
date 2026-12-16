@@ -3,7 +3,7 @@ pipeline {
     options { timestamps() }
 
     environment {
-        SERVICE_DIR = 'services/openfinance-consent-authorization-service'
+        SERVICE_DIR = '.'
         IMAGE_NAME = 'openfinance-consent-authorization-service:' + (env.GIT_COMMIT ?: 'local')
         STRICT_DEPRECATED_ROOTS = 'true'
     }
@@ -35,9 +35,40 @@ pipeline {
         }
         stage('Quality Gate') {
             steps {
+                // The PostgreSQL integration tests (single-use authorization code,
+                // optimistic locking, outbox ordering, runtime role grants) fail, not
+                // skip, under Jenkins without TEST_DB_URL, so provide a throwaway
+                // postgres:16 unless the agent already supplies TEST_DB_URL.
                 sh '''
                   set -euo pipefail
+                  if [ -z "${TEST_DB_URL:-}" ]; then
+                    if ! command -v docker >/dev/null 2>&1; then
+                      echo "Quality Gate needs PostgreSQL: set TEST_DB_URL/TEST_DB_USERNAME/TEST_DB_PASSWORD or install docker on the agent" >&2
+                      exit 1
+                    fi
+                    db_container="consent-qg-${BUILD_TAG:-local}-$$"
+                    db_secret="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \\n')"
+                    trap 'docker rm -f "$db_container" >/dev/null 2>&1 || true' EXIT
+                    export POSTGRES_PASSWORD="${db_secret}"  # docker run -e POSTGRES_PASSWORD reads it from here
+                    docker run -d --name "$db_container" -p 127.0.0.1::5432 \\
+                      -e POSTGRES_DB=db_of_consent_authorization_test \\
+                      -e POSTGRES_USER=consent_test \\
+                      -e POSTGRES_PASSWORD postgres:16-alpine >/dev/null
+                    unset POSTGRES_PASSWORD
+                    for _ in $(seq 1 60); do
+                      docker exec "$db_container" pg_isready -U consent_test -d db_of_consent_authorization_test >/dev/null 2>&1 && break
+                      sleep 1
+                    done
+                    docker exec "$db_container" pg_isready -U consent_test -d db_of_consent_authorization_test
+                    db_port="$(docker port "$db_container" 5432/tcp | head -n 1 | sed 's/.*://')"
+                    export TEST_DB_URL="jdbc:postgresql://127.0.0.1:${db_port}/db_of_consent_authorization_test"
+                    export TEST_DB_USERNAME=consent_test
+                    export TEST_DB_PASSWORD="${db_secret}"
+                  fi
                   ./gradlew -p "${SERVICE_DIR}" --no-daemon clean check
+                  # AsyncAPI contract gate (ADR-019 section 5), as ci/test runs it.
+                  git rev-parse --verify -q origin/main >/dev/null || git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+                  BASE_REF=origin/main ./scripts/ci/asyncapi-gate.sh
                 '''
             }
         }
@@ -59,12 +90,7 @@ pipeline {
                 sh '''
                   set -euo pipefail
                   if command -v docker >/dev/null 2>&1; then
-                    DOCKERFILE="${SERVICE_DIR}/infrastructure/Dockerfile"
-                    if [ -f "${DOCKERFILE}" ]; then
-                      docker build -t "${IMAGE_NAME}" -f "${DOCKERFILE}" "${SERVICE_DIR}"
-                    else
-                      docker build -t "${IMAGE_NAME}" "${SERVICE_DIR}"
-                    fi
+                    docker build -t "${IMAGE_NAME}" "${SERVICE_DIR}"
                   else
                     echo "docker not installed; skipping image build"
                   fi
@@ -85,7 +111,7 @@ pipeline {
                     echo "cosign key not configured; skipping image signing"
                   fi
 
-                  if command -v docker >/dev/null 2>&1 && [ -n "${DOCKER_REGISTRY:-}" ] && [ -n "${DOCKER_USERNAME:-}" ] && [ -n "${DOCKER_PASSWORD:-}" ]; then
+                  if command -v docker >/dev/null 2>&1 && [ -n "${DOCKER_REGISTRY:-}" ] && [ -n "${DOCKER_USERNAME:-}" ] && [ -n "${DOCKER_PASSWORD-}" ]; then
                     echo "${DOCKER_PASSWORD}" | docker login "${DOCKER_REGISTRY}" --username "${DOCKER_USERNAME}" --password-stdin
                     docker push "${IMAGE_NAME}"
                   else

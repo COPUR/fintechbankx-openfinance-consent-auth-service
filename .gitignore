@@ -1,3 +1,14 @@
+# Terraform working files
+**/.terraform/
+**/.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+
+# yaml for scripts/ci/asyncapi-breaking.mjs (installed by scripts/ci/asyncapi-gate.sh)
+/rendered.yaml
+/rendered-migration.yaml
+/tls.err
+
 # >>> COMPILE & RUNTIME ARTIFACTS GUARDRAILS >>>
 # Compiled bytecode, build outputs & native binaries
 *.class

@@ -12,7 +12,7 @@ permissions:
 jobs:
   build:
     name: ci/build
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -32,7 +32,9 @@ jobs:
         shell: bash
         run: |
           if [ -f build.gradle ] || [ -f settings.gradle ] || [ -f gradlew ]; then
-            if ! gradle --no-daemon clean assemble -x test; then
+            GRADLE=gradle
+            if [ -x ./gradlew ]; then GRADLE=./gradlew; fi
+            if ! $GRADLE --no-daemon clean assemble -x test; then
               if [ -f .ci/allow-gradle-fail ]; then
                 echo "Gradle build failed but .ci/allow-gradle-fail is present; continuing."
               else
@@ -51,12 +53,38 @@ jobs:
 
   test:
     name: ci/test
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: db_of_consent_authorization_test
+          POSTGRES_USER: consent_test
+          # A throwaway CI database that trusts its clients for this job only, so no credential is written here.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          # Loopback only, on a port the runner picks: the shared fbx-ci Docker host reaches it, nothing else does.
+          - "127.0.0.1::5432"
+        options: >-
+          --health-cmd "pg_isready -U consent_test -d db_of_consent_authorization_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # PostgreSQL integration tests (Flyway, optimistic locking, single-use code
+      # exchange under row locks, outbox) run against this database; in CI they
+      # fail, not skip, when TEST_DB_URL is unset (PostgresTestDatabase).
+      TEST_DB_USERNAME: consent_test
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Point the tests at this job's service ports
+        # The self-hosted runners share one Docker host, so each service gets a free host port.
+        run: |
+          echo "TEST_DB_URL=jdbc:postgresql://localhost:${{ job.services.postgres.ports['5432'] }}/db_of_consent_authorization_test" >> "$GITHUB_ENV"
 
       - name: Set up Java 23
         uses: actions/setup-java@v4
@@ -69,11 +97,37 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Run tests
+      - name: ADR-029 - behaviour changes ship with tests
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          NO_BEHAVIOUR_CHANGE: ${{ contains(github.event.pull_request.labels.*.name, 'no-behaviour-change') }}
+        run: |
+          changed="$(git diff --name-only "origin/${BASE_REF}...HEAD")"
+          main_changes="$(echo "$changed" | grep -E '^src/main/' || true)"
+          test_changes="$(echo "$changed" | grep -E '^src/test/' || true)"
+          if [ -n "$main_changes" ] && [ -z "$test_changes" ]; then
+            if [ "$NO_BEHAVIOUR_CHANGE" = "true" ]; then
+              echo "src/main changed without src/test changes; allowed by label no-behaviour-change."
+            else
+              echo "ADR-029: this PR changes src/main but no file under src/test:"
+              echo "$main_changes"
+              echo "Add or update tests, or label the PR no-behaviour-change if behaviour is unchanged."
+              exit 1
+            fi
+          else
+            echo "ADR-029 test-change check passed."
+          fi
+
+      - name: Run tests and quality gates
         shell: bash
         run: |
           if [ -f build.gradle ] || [ -f settings.gradle ] || [ -f gradlew ]; then
-            if ! gradle --no-daemon test; then
+            GRADLE=gradle
+            if [ -x ./gradlew ]; then GRADLE=./gradlew; fi
+            # check = tests (unit, integration, PostgreSQL), ArchUnit rules and JaCoCo coverage gate.
+            if ! $GRADLE --no-daemon check; then
               if [ -f .ci/allow-gradle-fail ]; then
                 echo "Gradle test failed but .ci/allow-gradle-fail is present; continuing."
               else
@@ -109,8 +163,15 @@ jobs:
         shell: bash
         run: |
           tmpdir="$(mktemp -d)"
-          curl -sSfL https://github.com/oasdiff/oasdiff/releases/download/v1.12.1/oasdiff_1.12.1_linux_amd64.tar.gz \
-            | tar -xz -C "$tmpdir"
+          # Asset by architecture (the self-hosted runner is arm64), checked against the release's sha256.
+          case "$(uname -m)" in
+            x86_64) oasdiff_arch=amd64; oasdiff_sha=85514a6044d9cce53816b3558b17be4f784e481e43bf345b1029a6ccc5c0e439 ;;
+            aarch64|arm64) oasdiff_arch=arm64; oasdiff_sha=eff7c6d6d361fc29085925f6871d8b41406baadede6b87a4a055a2b640ac8a05 ;;
+            *) echo "unsupported runner architecture $(uname -m)"; exit 1 ;;
+          esac
+          curl -sSfL -o "$tmpdir/oasdiff.tar.gz" "https://github.com/oasdiff/oasdiff/releases/download/v1.12.1/oasdiff_1.12.1_linux_${oasdiff_arch}.tar.gz"
+          echo "${oasdiff_sha}  $tmpdir/oasdiff.tar.gz" | sha256sum -c -
+          tar -xz -C "$tmpdir" -f "$tmpdir/oasdiff.tar.gz"
           sudo install "$tmpdir/oasdiff" /usr/local/bin/oasdiff
           rm -rf "$tmpdir"
 
@@ -121,6 +182,14 @@ jobs:
       - name: FAPI/DPoP contract guard
         if: ${{ hashFiles('openapi/*.yaml') != '' || hashFiles('api/openapi/*.yaml') != '' || hashFiles('src/main/resources/openapi/*.yaml') != '' }}
         run: ./scripts/ci/fapi-dpop-guard.sh
+
+      - name: AsyncAPI contract gate (validate + catalog breaking check against origin/main)
+        # ADR-019 section 5. @asyncapi/cli 2.13.0; breaking rules copied unchanged from the
+        # asyncapi catalog at commit b0e31ee (ASYNCAPI_DIR=api/asyncapi); needs fetch-depth: 0.
+        env:
+          NPM_CONFIG_CACHE: /tmp/.npm
+          BASE_REF: origin/main
+        run: ./scripts/ci/asyncapi-gate.sh
 
       - name: Guardrail - disallow generic map request payloads
         shell: bash
@@ -136,7 +205,7 @@ jobs:
 
   security:
     name: ci/security
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -145,8 +214,15 @@ jobs:
         shell: bash
         run: |
           tmpdir="$(mktemp -d)"
-          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz \
-            | tar -xz -C "$tmpdir"
+          # Asset by architecture (the self-hosted runner is arm64), checked against the release's sha256.
+          case "$(uname -m)" in
+            x86_64) gitleaks_arch=x64; gitleaks_sha=9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c ;;
+            aarch64|arm64) gitleaks_arch=arm64; gitleaks_sha=5f2edbe1f49f7b920f9e06e90759947d3c5dfc16f752fb93aaafc17e9d14cf07 ;;
+            *) echo "unsupported runner architecture $(uname -m)"; exit 1 ;;
+          esac
+          curl -sSfL -o "$tmpdir/gitleaks.tar.gz" "https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_${gitleaks_arch}.tar.gz"
+          echo "${gitleaks_sha}  $tmpdir/gitleaks.tar.gz" | sha256sum -c -
+          tar -xz -C "$tmpdir" -f "$tmpdir/gitleaks.tar.gz"
           sudo install "$tmpdir/gitleaks" /usr/local/bin/gitleaks
           rm -rf "$tmpdir"
 

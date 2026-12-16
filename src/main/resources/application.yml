@@ -1,32 +1,230 @@
+# svc-of-consent-authorization runtime configuration.
+# Every environment-specific value comes from the environment (Helm ConfigMap,
+# Kubernetes Secret synced from AWS Secrets Manager); nothing secret is here.
 spring:
+  application:
+    name: consent-authorization-service
+  threads:
+    virtual:
+      enabled: true
+  lifecycle:
+    timeout-per-shutdown-phase: 25s
   datasource:
-    url: ${OPENFINANCE_CA_DATASOURCE_URL:jdbc:h2:mem:consentauth;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE}
-    driver-class-name: ${OPENFINANCE_CA_DATASOURCE_DRIVER:org.h2.Driver}
-    username: ${OPENFINANCE_CA_DATASOURCE_USERNAME:sa}
-    password: ${OPENFINANCE_CA_DATASOURCE_PASSWORD:}
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/db_of_consent_authorization_local}
+    username: ${DB_USERNAME:consent_authorization_app}
+    # The credential is bound from SPRING_DATASOURCE_PASSWORD (Kubernetes Secret
+    # synced from AWS Secrets Manager); it is never written in this file.
+    hikari:
+      schema: sc_of_consent_authorization
+      maximum-pool-size: ${DB_POOL_MAX:10}
+      minimum-idle: ${DB_POOL_MIN_IDLE:2}
+      connection-timeout: 3000
+      max-lifetime: 1200000
   jpa:
-    hibernate:
-      ddl-auto: ${OPENFINANCE_CA_JPA_DDL_AUTO:update}
     open-in-view: false
+    hibernate:
+      ddl-auto: validate
     properties:
       hibernate:
-        format_sql: false
+        default_schema: sc_of_consent_authorization
+        jdbc:
+          time_zone: UTC
+          batch_size: 50
+        order_inserts: true
+        order_updates: true
+  # Locally Flyway runs at startup as the datasource user. In Kubernetes the "migrate"
+  # Helm hook Job applies the migrations as the schema owner (FLYWAY_USER, secret
+  # <env>/consent-authorization-service/db-migration) and the runtime container sets
+  # SPRING_FLYWAY_ENABLED=false, so it never holds DDL rights or the owner credential.
+  flyway:
+    enabled: ${SPRING_FLYWAY_ENABLED:true}
+    user: ${FLYWAY_USER:${spring.datasource.username}}
+    password: ${FLYWAY_PASSWORD:${spring.datasource.password:}}
+    schemas: sc_of_consent_authorization
+    default-schema: sc_of_consent_authorization
+    create-schemas: true
+    locations: classpath:db/migration
+    placeholders:
+      # Role that R__runtime_role_grants.sql grants DML to (the datasource user by default).
+      runtime_role: ${DB_RUNTIME_ROLE:${spring.datasource.username}}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    security:
+      protocol: ${KAFKA_SECURITY_PROTOCOL:PLAINTEXT}
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        # Kafka requires delivery.timeout.ms >= linger.ms + request.timeout.ms.
+        request.timeout.ms: 20000
+        delivery.timeout.ms: 30000
+        compression.type: lz4
+        linger.ms: 5
+    # Authentication per runtime lives in application-kafka-msk.yml (AWS, IAM) and
+    # application-kafka-strimzi.yml (in-cluster, mTLS), selected by SPRING_PROFILES_ACTIVE.
+    client-id: svc-of-consent-authorization
+    admin:
+      # Topics exist only through the platform topic catalog.
+      auto-create: false
+
+server:
+  port: 8080
+  shutdown: graceful
+  # Client-supplied X-Forwarded-* headers are not trusted: nothing in this service
+  # builds URLs from the request, and DPoP htu uses DPOP_PUBLIC_BASE_URL instead.
+  forward-headers-strategy: none
+
+management:
+  server:
+    port: 8081
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+        liveness:
+          include: livenessState
+  metrics:
+    tags:
+      service: svc-of-consent-authorization
+      # The chart sets METRICS_APP_TAG to the service account name.
+      app: ${METRICS_APP_TAG:consent-authorization-service}
+      # The chart sets METRICS_SQUAD_TAG to the namespace (one squad per context).
+      squad: ${METRICS_SQUAD_TAG:open-finance}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+  observations:
+    key-values:
+      service: svc-of-consent-authorization
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:0.1}
+  otlp:
+    tracing:
+      endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+
+fintechbankx:
+  tls:
+    # Startup TLS assertion (guardrail 4a): on. AwsTransportSecurityConfiguration and
+    # HikariPoolTlsAssertion refuse to start unless every JDBC URL and the effective pool
+    # verify Aurora's certificate and Kafka is SASL_SSL or SSL. Only the local profile
+    # (application-local.yml) and the test resources set it false; the chart never does
+    # and refuses FINTECHBANKX_TLS_ENFORCE and the local profile.
+    enforce: true
 
 openfinance:
+  # Checked at startup (fintechbankx.tls.enforce): every JDBC URL carries exactly one
+  # sslmode=verify-full and exactly one sslrootcert equal to this path, and Kafka is
+  # SASL_SSL or SSL (never PLAINTEXT). The chart renders DATABASE_CA_BUNDLE from
+  # databaseCaBundle.mountPath/key.
+  transport-security:
+    database-ca-bundle: ${DATABASE_CA_BUNDLE:/etc/fintechbankx/rds-ca/global-bundle.pem}
+  consent:
+    persistence:
+      mode: database
+    # DPoP applies by path: /open-finance/v1/** is TPP-only (DPoP); these callers use
+    # /api/v1/consents/** with Bearer. Internal services (Keycloak client ids with realm
+    # role "service") may read GET /api/v1/consents/{id}; override with
+    # OPENFINANCE_CONSENT_SERVICE_CALLERS (comma-separated). Only confirmed callers are
+    # listed: bulk orchestration and recurring mandates (mandates #13 binds a mandate to
+    # a PSU-authorised INITIATEVRP consent). Initiation and request-to-pay do not call it.
+    service-callers:
+      - svc-pay-bulk-orchestration
+      - svc-pay-recurring-mandates
+    # How the PSU's account selection is checked at authorization (AccountOwnershipPort):
+    #   trusted-channel  INTERIM default: no account directory exists yet; the selection
+    #                    made in the authenticated first-party channel is accepted, and
+    #                    the data services enforce ownership on every read.
+    #   directory        GET <base-url>/customers/{customerId}/accounts/{accountId};
+    #                    200 owned, 404 not owned, anything else fails closed (503).
+    account-ownership:
+      mode: ${OPENFINANCE_CONSENT_ACCOUNT_OWNERSHIP_MODE:trusted-channel}
+      directory:
+        base-url: ${OPENFINANCE_CONSENT_ACCOUNT_DIRECTORY_URL:}
+        timeout: PT2S
+    # Scheduled expiry sweep: PENDING/AUTHORIZED consents past expiresAt become EXPIRED
+    # with their EXPIRED event without waiting for a read. Every replica runs it; rows are
+    # taken with FOR UPDATE SKIP LOCKED, one transaction per page.
+    expiry-sweep:
+      enabled: ${OPENFINANCE_CONSENT_EXPIRY_SWEEP_ENABLED:true}
+      interval: ${OPENFINANCE_CONSENT_EXPIRY_SWEEP_INTERVAL:PT1M}
+      initial-delay: PT1M
+      page-size: 100
+      max-pages-per-run: 50
+    # Bounded customer consent listing and I/O budget (scale-testing-strategy Layers 1 & 3).
+    query:
+      bounded-list-enabled: ${CONSENT_LIST_BOUNDED_ENABLED:true}
+      default-limit: ${CONSENT_LIST_DEFAULT_LIMIT:50}
+      max-limit: ${CONSENT_LIST_MAX_LIMIT:200}
+      max-sql-statements: ${CONSENT_LIST_MAX_SQL_STATEMENTS:25}
+      max-inline-expiries: ${CONSENT_LIST_MAX_INLINE_EXPIRIES:3}
+      max-list-latency-ms: ${CONSENT_LIST_MAX_LATENCY_MS:500}
+    # First-party channels acting for a signed-in customer (list, authorize, revoke).
+    first-party-clients:
+      - fintechbankx-web
+      - fintechbankx-mobile
+  outbox:
+    enabled: true
+    retention: P7D
+    relay:
+      # Off by default (platform default until the namespace has MSK egress); events
+      # wait in outbox_event. Enable per environment with OUTBOX_RELAY_ENABLED=true.
+      enabled: ${OUTBOX_RELAY_ENABLED:false}
+      interval: PT1S
+      batch-size: 100
+      # Longer than delivery.timeout.ms so a send fails on Kafka's own timeout first.
+      send-timeout: PT35S
+      # ADR-021 decision 4: payload errors park the row and the relay continues; any
+      # other error stops the batch without marking a row, and the relay backs off
+      # exponentially (initial..max). No time limit ever parks a row automatically.
+      initial-backoff: PT1S
+      max-backoff: PT5M
+    # Operator parks are counted (outbox.parked.events{exception="OperatorPark"}) by a
+    # schedule of their own under the relay lock, so also while the relay is off.
+    park-count:
+      enabled: true
+      interval: PT1M
+      initial-delay: PT30S
   security:
+    oidc:
+      # Keycloak realm fintechbankx. Tokens must name this service in aud.
+      issuer-uri: ${OIDC_ISSUER_URI:http://localhost:8180/realms/fintechbankx}
+      jwk-set-uri: ${OIDC_JWK_SET_URI:http://localhost:8180/realms/fintechbankx/protocol/openid-connect/certs}
+      audience: ${OIDC_AUDIENCE:svc-of-consent-authorization}
+      psu-id-claim: ${OIDC_PSU_ID_CLAIM:customer_id}
+    dpop:
+      # RFC 9449 proof required on every /open-finance/** request (DPoP applies by path).
+      enabled: true
+      proof-max-age: PT60S
+      clock-skew: PT5S
+      replay-store: ${DPOP_REPLAY_STORE:database}
+      # External origin TPPs call (API gateway); proof htu = this base URL + request path.
+      public-base-url: ${DPOP_PUBLIC_BASE_URL:http://localhost:8080}
     oauth2:
       authorization-code-ttl: ${OPENFINANCE_CA_AUTH_CODE_TTL:PT5M}
       access-token-ttl: ${OPENFINANCE_CA_ACCESS_TOKEN_TTL:PT15M}
       refresh-token-ttl: ${OPENFINANCE_CA_REFRESH_TOKEN_TTL:PT12H}
     softhsm:
-      enabled: ${OPENFINANCE_CA_SOFTHSM_ENABLED:true}
+      enabled: ${OPENFINANCE_CA_SOFTHSM_ENABLED:false}
       fallback-to-jdk: ${OPENFINANCE_CA_SOFTHSM_FALLBACK_TO_JDK:true}
       library-path: ${OPENFINANCE_CA_SOFTHSM_LIBRARY_PATH:/opt/softhsm2-devel/lib/softhsm/libsofthsm2.so}
       token-label: ${OPENFINANCE_CA_SOFTHSM_TOKEN_LABEL:first token}
       slot-list-index: ${OPENFINANCE_CA_SOFTHSM_SLOT_LIST_INDEX:0}
   internal:
+    tokens:
+      storage: database
     secrets:
-      storage: ${OPENFINANCE_INTERNAL_SECRETS_STORAGE:database}
+      storage: database
     security:
       issuer: ${OPENFINANCE_INTERNAL_ISSUER:openfinance-internal-auth}
       audience: ${OPENFINANCE_INTERNAL_AUDIENCE:openfinance-internal-clients}
@@ -38,3 +236,7 @@ openfinance:
       max-failed-attempts: ${OPENFINANCE_INTERNAL_MAX_FAILED_ATTEMPTS:5}
       failed-attempt-window: ${OPENFINANCE_INTERNAL_FAILED_ATTEMPT_WINDOW:PT15M}
       lock-duration: ${OPENFINANCE_INTERNAL_LOCK_DURATION:PT15M}
+
+logging:
+  pattern:
+    level: "%5p [${spring.application.name},%X{traceId:-},%X{spanId:-},%X{correlationId:-}]"

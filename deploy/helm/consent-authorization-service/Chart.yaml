@@ -1,0 +1,9 @@
+apiVersion: v2
+name: consent-authorization-service
+description: svc-of-consent-authorization, the Consent and Authorization bounded context of FinTechBankX Open Finance.
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+annotations:
+  fintechbankx.io/service-id: svc-of-consent-authorization
+  fintechbankx.io/capability: consent_authorization

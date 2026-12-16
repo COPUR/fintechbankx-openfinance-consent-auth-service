@@ -11,6 +11,8 @@ paths = [
 
 [[allowlists]]
 description = "Allow explicit documentation placeholder token"
+# Both the regex and the path must match. The condition is written out so an edit cannot widen this to the whole path.
+condition = "AND"
 regexes = [
   '''tok_1234567890'''
 ]
@@ -20,6 +22,8 @@ paths = [
 
 [[allowlists]]
 description = "Allow deterministic internal JWT secret fixtures in test sources"
+# Both the regex and the path must match. The condition is written out so an edit cannot widen this to the whole path.
+condition = "AND"
 regexes = [
   '''openfinance\.internal\.security\.jwt-hmac-secret='''
 ]
@@ -27,8 +31,3 @@ paths = [
   '''src/test/.*'''
 ]
 
-[[allowlists]]
-description = "Allow deterministic InternalSystemSecretApiIntegrationTest fixture"
-paths = [
-  '''src/test/java/com/enterprise/openfinance/consentauthorization/jwtlifecycle/infrastructure/integration/InternalSystemSecretApiIntegrationTest\.java'''
-]

@@ -1,0 +1,91 @@
+{{- if .Values.migration.enabled }}
+{{- /* Platform guard first (consent.guard in _helpers.tpl; README "Vendoring the guard", step 2). */ -}}
+{{- include "consent.guard" . }}
+{{- include "consent.migrationExternalSecret" . }}
+---
+# Applies the Flyway migrations as the schema owner before the new pods start
+# (DatabaseMigrationCommand). The pod runs in the mesh's namespace under its policies,
+# without a sidecar (a hook Job would otherwise wait on Envoy to exit); the mesh grants
+# Aurora egress on app.kubernetes.io/name=<service account>. Labels: name=<service
+# account>, component=db-migration, so the Service, PDB and the service NetworkPolicy
+# never select it; networkpolicy-migration.yaml limits it to DNS and 5432.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "consent.name" . }}-migrate
+  namespace: {{ include "consent.namespace" . | quote }}
+  labels:
+    {{- include "consent.migrationLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.migration.backoffLimit | int }}
+  activeDeadlineSeconds: {{ .Values.migration.activeDeadlineSeconds | int }}
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        {{- include "consent.migrationSelectorLabels" . | nindent 8 }}
+        fintechbankx.io/service-id: {{ .Values.serviceId | quote }}
+        sidecar.istio.io/inject: "false"
+    spec:
+      # The chart's ServiceAccount is created after pre-install hooks, and the Job needs
+      # no AWS identity: the namespace default account, without a token.
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: {{ include "consent.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
+          command: ["java", "-cp", "/app/BOOT-INF/classes:/app/BOOT-INF/lib/*",
+                    "com.enterprise.openfinance.consentauthorization.infrastructure.persistence.migration.DatabaseMigrationCommand"]
+          env:
+            - name: DB_URL
+              value: {{ .Values.config.DB_URL | quote }}
+            - name: FLYWAY_USER
+              value: {{ .Values.migration.ownerRole | quote }}
+            - name: DB_RUNTIME_ROLE
+              value: {{ .Values.config.DB_USERNAME | quote }}
+            # DatabaseMigrationCommand refuses a DB_URL that does not verify TLS against it (on by
+            # default; only FINTECHBANKX_TLS_ENFORCE=false, which the guard refuses, skips the check).
+            - name: DATABASE_CA_BUNDLE
+              value: {{ printf "%s/%s" .Values.databaseCaBundle.mountPath .Values.databaseCaBundle.key | quote }}
+            {{- if .Values.externalSecret.enabled }}
+            - name: FLYWAY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "consent.name" . }}-db-migration
+                  key: FLYWAY_PASSWORD
+            {{- end }}
+          resources:
+            {{- toYaml .Values.migration.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: rds-ca-bundle
+              mountPath: {{ .Values.databaseCaBundle.mountPath | quote }}
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        # Platform trust-manager bundle; JDBC verifies Aurora's certificate with it.
+        - name: rds-ca-bundle
+          configMap:
+            name: {{ .Values.databaseCaBundle.configMapName | quote }}
+            items:
+              - key: {{ .Values.databaseCaBundle.key | quote }}
+                path: {{ .Values.databaseCaBundle.key | quote }}
+{{- end }}

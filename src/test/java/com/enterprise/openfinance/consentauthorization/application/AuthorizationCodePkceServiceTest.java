@@ -5,9 +5,10 @@ import com.enterprise.openfinance.consentauthorization.domain.command.ExchangeAu
 import com.enterprise.openfinance.consentauthorization.domain.model.AuthorizationCodeGrant;
 import com.enterprise.openfinance.consentauthorization.domain.port.in.ConsentManagementUseCase;
 import com.enterprise.openfinance.consentauthorization.domain.port.out.AuthorizationCodeStore;
-import com.enterprise.openfinance.consentauthorization.infrastructure.config.OAuth2PkceProperties;
-import com.enterprise.openfinance.consentauthorization.infrastructure.rest.OAuthException;
+import com.enterprise.openfinance.consentauthorization.domain.exception.OAuthProtocolException;
 import org.junit.jupiter.api.Tag;
+import com.enterprise.openfinance.consentauthorization.domain.model.Consent;
+import com.enterprise.openfinance.consentauthorization.domain.model.ConsentStatus;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -30,8 +31,34 @@ class AuthorizationCodePkceServiceTest {
     private static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
 
     @Test
+    void redirectEncodesStateAndKeepsTheClientsQuery() {
+        ConsentManagementUseCase consentUseCase = Mockito.mock(ConsentManagementUseCase.class);
+        Mockito.when(consentUseCase.getConsent(Mockito.anyString())).thenReturn(Optional.of(consentIssuedTo("client-app")));
+        Mockito.when(consentUseCase.hasActiveConsentForScopes(Mockito.eq("CONSENT-100"), Mockito.any(Set.class)))
+                .thenReturn(true);
+        PkceService pkceService = new PkceService(payload -> {
+            try {
+                return java.security.MessageDigest.getInstance("SHA-256").digest(payload);
+            } catch (Exception exception) {
+                throw new IllegalStateException(exception);
+            }
+        }, new SecureRandom());
+        AuthorizationCodePkceService service = new AuthorizationCodePkceService(consentUseCase,
+                new InMemoryAuthorizationCodeStoreStub(), pkceService, PkceTokenPolicy.defaults(), CLOCK, new SecureRandom());
+        String challenge = pkceService.deriveS256CodeChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
+
+        var redirect = service.authorize(new AuthorizeWithPkceCommand("code", "client-app",
+                "https://tpp.example/callback?tenant=a1", "ReadAccounts", "x y&code=forged", "CONSENT-100",
+                challenge, "S256"));
+
+        assertThat(redirect.redirectUri()).isEqualTo("https://tpp.example/callback?tenant=a1&code=" + redirect.code()
+                + "&state=x%20y%26code%3Dforged");
+    }
+
+    @Test
     void shouldIssueAndExchangeAuthorizationCode() {
         ConsentManagementUseCase consentUseCase = Mockito.mock(ConsentManagementUseCase.class);
+        Mockito.when(consentUseCase.getConsent(Mockito.anyString())).thenReturn(Optional.of(consentIssuedTo("client-app")));
         Mockito.when(consentUseCase.hasActiveConsentForScopes(
                 Mockito.eq("CONSENT-100"),
                 Mockito.any(Set.class)
@@ -45,7 +72,7 @@ class AuthorizationCodePkceServiceTest {
                 throw new IllegalStateException(exception);
             }
         }, new SecureRandom());
-        OAuth2PkceProperties properties = new OAuth2PkceProperties();
+        PkceTokenPolicy properties = PkceTokenPolicy.defaults();
 
         AuthorizationCodePkceService service = new AuthorizationCodePkceService(
                 consentUseCase,
@@ -90,6 +117,7 @@ class AuthorizationCodePkceServiceTest {
     @Test
     void shouldRejectAuthorizationWhenConsentIsNotActive() {
         ConsentManagementUseCase consentUseCase = Mockito.mock(ConsentManagementUseCase.class);
+        Mockito.when(consentUseCase.getConsent(Mockito.anyString())).thenReturn(Optional.of(consentIssuedTo("client-app")));
         Mockito.when(consentUseCase.hasActiveConsentForScopes(Mockito.anyString(), Mockito.any(Set.class)))
                 .thenReturn(false);
 
@@ -97,7 +125,7 @@ class AuthorizationCodePkceServiceTest {
                 consentUseCase,
                 new InMemoryAuthorizationCodeStoreStub(),
                 new PkceService(payload -> payload, new SecureRandom()),
-                new OAuth2PkceProperties(),
+                PkceTokenPolicy.defaults(),
                 CLOCK,
                 new SecureRandom()
         );
@@ -112,13 +140,14 @@ class AuthorizationCodePkceServiceTest {
                 "challenge",
                 "S256"
         )))
-                .isInstanceOf(OAuthException.class)
+                .isInstanceOf(OAuthProtocolException.class)
                 .hasMessageContaining("consent is not active");
     }
 
     @Test
     void shouldRejectCodeReplay() {
         ConsentManagementUseCase consentUseCase = Mockito.mock(ConsentManagementUseCase.class);
+        Mockito.when(consentUseCase.getConsent(Mockito.anyString())).thenReturn(Optional.of(consentIssuedTo("client-app")));
         Mockito.when(consentUseCase.hasActiveConsentForScopes(Mockito.anyString(), Mockito.any(Set.class)))
                 .thenReturn(true);
 
@@ -134,7 +163,7 @@ class AuthorizationCodePkceServiceTest {
                 consentUseCase,
                 new InMemoryAuthorizationCodeStoreStub(),
                 pkceService,
-                new OAuth2PkceProperties(),
+                PkceTokenPolicy.defaults(),
                 CLOCK,
                 new SecureRandom()
         );
@@ -167,8 +196,32 @@ class AuthorizationCodePkceServiceTest {
                 "client-app",
                 "https://tpp.example/callback"
         )))
-                .isInstanceOf(OAuthException.class)
+                .isInstanceOf(OAuthProtocolException.class)
                 .hasMessageContaining("already been consumed");
+    }
+
+    @Test
+    void shouldDenyAuthorizationCodeToAClientThatDidNotRequestTheConsent() {
+        ConsentManagementUseCase consentUseCase = Mockito.mock(ConsentManagementUseCase.class);
+        Mockito.when(consentUseCase.getConsent("CONSENT-100")).thenReturn(Optional.of(consentIssuedTo("other-tpp")));
+        Mockito.when(consentUseCase.hasActiveConsentForScopes(Mockito.anyString(), Mockito.any(Set.class))).thenReturn(true);
+        InMemoryAuthorizationCodeStoreStub store = new InMemoryAuthorizationCodeStoreStub();
+        PkceService pkceService = new PkceService(payload -> payload, new SecureRandom());
+        AuthorizationCodePkceService service = new AuthorizationCodePkceService(
+                consentUseCase, store, pkceService, PkceTokenPolicy.defaults(), CLOCK, new SecureRandom());
+
+        assertThatThrownBy(() -> service.authorize(new AuthorizeWithPkceCommand(
+                "code", "client-app", "https://tpp.example/callback", "ReadAccounts", "state",
+                "CONSENT-100", "challenge", "S256")))
+                .isInstanceOf(OAuthProtocolException.class)
+                .hasMessageContaining("consent is not active");
+        assertThat(store.findByCode("any")).isEmpty();
+    }
+
+    private static Consent consentIssuedTo(String participantId) {
+        return Consent.restore("CONSENT-100", "CUST-100", participantId, Set.of("READACCOUNTS", "READBALANCES"), Set.of(),
+                Set.of(), "PFM", NOW.minusSeconds(60), NOW.plusSeconds(3600), ConsentStatus.AUTHORIZED,
+                NOW.minusSeconds(30), null, null, 1L);
     }
 
     private static final class InMemoryAuthorizationCodeStoreStub implements AuthorizationCodeStore {
@@ -184,6 +237,10 @@ class AuthorizationCodePkceServiceTest {
         public Optional<AuthorizationCodeGrant> findByCode(String code) {
             return Optional.ofNullable(store.get(code));
         }
+
+        @Override
+        public Optional<AuthorizationCodeGrant> findByCodeForUpdate(String code) {
+            return findByCode(code);
+        }
     }
 }
-

@@ -1,0 +1,41 @@
+# In-process test profile: H2 in PostgreSQL mode with the schema generated from
+# the JPA mappings. The PostgreSQL integration tests (TEST_DB_URL) do not use it;
+# they run the real Flyway migrations with ddl-auto=validate.
+spring:
+  datasource:
+    url: jdbc:h2:mem:consentauth;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;INIT=CREATE SCHEMA IF NOT EXISTS sc_of_consent_authorization
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+    hikari:
+      schema: sc_of_consent_authorization
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+  flyway:
+    enabled: false
+
+management:
+  tracing:
+    enabled: false
+  endpoint:
+    health:
+      # Web-slice tests run without a DataSource, so the readiness group's "db" member is absent.
+      validate-group-membership: false
+
+openfinance:
+  consent:
+    # Tests drive expiry themselves; ConsentExpiryConfigurationTest covers the schedule.
+    expiry-sweep:
+      enabled: false
+  outbox:
+    relay:
+      enabled: false
+    # Tests count operator parks themselves; OutboxParkCountConfigurationTest covers the schedule.
+    park-count:
+      enabled: false
+  security:
+    dpop:
+      replay-store: memory
+      # MockMvc requests are http://localhost/...
+      public-base-url: http://localhost
