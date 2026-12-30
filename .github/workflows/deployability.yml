@@ -16,7 +16,7 @@ permissions:
 jobs:
   container:
     name: deploy/container-image
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","copur-free"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - name: Build image
@@ -29,7 +29,7 @@ jobs:
 
   helm:
     name: deploy/helm
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","copur-free"]') || 'ubuntu-latest' }}
     # bash -eo pipefail for every run step: a failing command inside a pipe fails the step.
     defaults:
       run:
@@ -54,7 +54,7 @@ jobs:
 
   terraform:
     name: deploy/terraform
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","copur-free"]') || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: deploy/terraform
@@ -75,7 +75,7 @@ jobs:
 
   data-split:
     name: deploy/data-split-rehearsal
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","copur-free"]') || 'ubuntu-latest' }}
     services:
       postgres:
         image: postgres:16-alpine
